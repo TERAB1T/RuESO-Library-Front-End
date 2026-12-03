@@ -18,6 +18,9 @@ export interface F76MapPoint {
 	isPts: boolean;
 	formId: string | null;
 	colorIndex: number;
+	// Object layers only: the player can mark the point collected
+	layerId: string | null;
+	collected: boolean;
 }
 
 // An area drawn over the map; color indexes ZONE_COLORS
@@ -26,15 +29,17 @@ export interface F76MapZone {
 	rings: number[][];
 	color: number;
 	tooltip: string | null;
+	// Text at the area's center (nuke strikes: plants inside)
+	label?: string;
 }
 
 // Point colors. No blues or cyans: location icons are blue. The first six belong to the layers,
 // the rest go to found items and resources in turn.
 export const POINT_COLORS = [
-	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2',
+	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2', '#3fe0b0',
 	'#ffffff', '#d9ff3d', '#a0703c', '#9aa0a6', '#8e1b3a', '#1fbf75',
 ];
-const LAYER_COLOR_COUNT = 6;
+export const LAYER_COLOR_COUNT = 7;
 
 // A layer keeps its color however the layer list is sorted or grows
 const LAYER_COLOR_INDEX: Record<string, number> = {
@@ -44,6 +49,7 @@ const LAYER_COLOR_INDEX: Record<string, number> = {
 	'bobbleheads': 3,
 	'animal-taming': 4,
 	'vendors': 5,
+	'abraxodyne-intel': 6,
 };
 
 // Layers without a fixed color take the layer colors in list order
@@ -59,6 +65,14 @@ export const ZONE_COLORS: [string, string][] = [
 	['rgba(229, 72, 77, 0.35)', 'rgba(229, 72, 77, 0.85)'],
 	// Fishing waters: water is the one blue thing allowed
 	['rgba(40, 170, 255, 0.55)', 'rgba(120, 210, 255, 0.95)'],
+	// Nuke protected zones: the map darkened, like the hatching on the game's targeting map
+	['rgba(10, 10, 15, 0.5)', 'rgba(255, 255, 255, 0.85)'],
+	// Nuke strikes, one per raw flux: a faint fill, so the circles stay readable where they overlap
+	['rgba(255, 69, 69, 0.1)', 'rgba(255, 82, 82, 0.95)'],
+	['rgba(64, 120, 255, 0.1)', 'rgba(96, 150, 255, 0.95)'],
+	['rgba(255, 214, 0, 0.1)', 'rgba(255, 224, 51, 0.95)'],
+	['rgba(255, 130, 20, 0.1)', 'rgba(255, 150, 50, 0.95)'],
+	['rgba(176, 64, 255, 0.1)', 'rgba(196, 110, 255, 0.95)'],
 	// Regions, in the order of the region list
 	['rgba(76, 175, 80, 0.22)', 'rgba(76, 175, 80, 0.9)'],
 	['rgba(255, 193, 7, 0.22)', 'rgba(255, 193, 7, 0.9)'],
@@ -72,18 +86,28 @@ export const ZONE_COLORS: [string, string][] = [
 export const ZONE_ALLOWED = 0;
 export const ZONE_BLOCKED = 1;
 export const ZONE_WATER = 2;
-const ZONE_REGION_FIRST = 3;
+export const ZONE_NUKE_PROTECTED = 3;
+const ZONE_REGION_FIRST = 9;
+
+// Raw flux of the plants a nuke strike covers: the parser names it by the specimen jar's color
+export const NUKE_FLUX: Record<string, { name: string; color: number }> = {
+	red: { name: 'Алый флюс', color: 4 },
+	blue: { name: 'Кобальтовый флюс', color: 5 },
+	yellow: { name: 'Флюс уранового концентрата', color: 6 },
+	orange: { name: 'Флуоресцентный флюс', color: 7 },
+	purple: { name: 'Фиолетовый флюс', color: 8 },
+};
 
 // Each region keeps a color that suits it (by its LCTN form ID): the Forest green, the Toxic Valley yellow…
 const REGION_ZONE_COLORS: Record<string, number> = {
-	'00095004': 3, // Forest
-	'00088aba': 4, // Toxic Valley
-	'006923e8': 5, // Skyline Valley
-	'000012a2': 6, // Cranberry Bog
-	'007ae5a6': 7, // Burning Springs
-	'000045e1': 8, // the Mire
-	'001789f8': 9, // Savage Divide
-	'000045d0': 10, // Ash Heap
+	'00095004': 9, // Forest
+	'00088aba': 10, // Toxic Valley
+	'006923e8': 11, // Skyline Valley
+	'000012a2': 12, // Cranberry Bog
+	'007ae5a6': 13, // Burning Springs
+	'000045e1': 14, // the Mire
+	'001789f8': 15, // Savage Divide
+	'000045d0': 16, // Ash Heap
 };
 
 // A region without a fixed color takes the region colors in list order

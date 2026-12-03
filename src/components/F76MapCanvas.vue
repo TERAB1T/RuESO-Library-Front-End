@@ -80,6 +80,7 @@ const tileLayers = new Map<F76MapStyle, TileLayerType>();
 let markerLayer: WebGLVectorLayer | null = null;
 let objectLayer: WebGLVectorLayer | null = null;
 let zoneLayer: WebGLVectorLayer | null = null;
+let zoneLabelLayer: VectorLayer | null = null;
 let labelLayer: VectorLayer | null = null;
 let OverlayClass: typeof import('ol/Overlay').default | null = null;
 let regionOverlays: InstanceType<typeof import('ol/Overlay').default>[] = [];
@@ -142,7 +143,7 @@ const setLayerObjects = (objects: F76MapPoint[]) => {
 	source.addFeatures(objects.map(o => {
 		const feature = new FeatureClass!({ geometry: new PointClass!([o.mapX, MAP_SIZE - o.mapY]) });
 		feature.setId(o.id);
-		feature.setProperties({ object: o, color: o.colorIndex });
+		feature.setProperties({ object: o, color: o.colorIndex, collected: o.collected ? 1 : 0 });
 		return feature;
 	}));
 };
@@ -159,6 +160,19 @@ const setZones = (zones: F76MapZone[]) => {
 			return ring;
 		});
 		return new FeatureClass!({ geometry: new PolygonClass!(rings), color: z.color, tooltip: z.tooltip });
+	}));
+	const labels = zoneLabelLayer?.getSource();
+	if (!labels) return;
+	labels.clear(true);
+	labels.addFeatures(zones.filter(z => z.label).map(z => {
+		const outer = z.rings[0]!;
+		let x = 0, y = 0;
+		for (let i = 0; i < outer.length; i += 2) {
+			x += outer[i]!;
+			y += outer[i + 1]!;
+		}
+		const n = outer.length / 2;
+		return new FeatureClass!({ geometry: new PointClass!([x / n, MAP_SIZE - y / n]), label: z.label, color: z.color });
 	}));
 };
 
@@ -264,6 +278,7 @@ onMounted(async () => {
 			'circle-fill-color': ['match', ['get', 'color'], ...POINT_COLORS.flatMap((color, i) => [i, color]), '#ffffff'],
 			'circle-stroke-color': 'rgba(10, 18, 24, 0.9)',
 			'circle-stroke-width': 1.5,
+			'circle-opacity': ['match', ['get', 'collected'], 1, 0.3, 1],
 		},
 		zIndex: 3,
 	});
@@ -326,12 +341,25 @@ onMounted(async () => {
 	// Above the labels: the pin must not hide under a neighbour's name
 	selectedLayer = new VectorLayerClass({ source: new VectorSource(), style: selectedStyle, zIndex: 7 });
 	labelLayer = new VectorLayerClass({ source: new VectorSource(), style: labelStyle, declutter: true, maxResolution: LABEL_MAX_RESOLUTION, zIndex: 5 });
+	// Above the markers: an area's number is what the area is about
+	zoneLabelLayer = new VectorLayerClass({
+		source: new VectorSource(),
+		style: feature => new Style({
+			text: new Text({
+				text: feature.get('label') as string,
+				font: '700 14px system-ui, -apple-system, "Segoe UI", sans-serif',
+				fill: new Fill({ color: ZONE_COLORS[feature.get('color') as number]![1] }),
+				stroke: new Stroke({ color: 'rgba(0, 0, 0, 0.9)', width: 4 }),
+			}),
+		}),
+		zIndex: 4,
+	});
 
 	const olMap = new Map({
 		target: container.value,
 		// Zoom buttons are the page's own (see zoomBy/resetView)
 		controls: [],
-		layers: [...tileLayers.values(), zoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, selectedLayer, labelLayer],
+		layers: [...tileLayers.values(), zoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, zoneLabelLayer, selectedLayer, labelLayer],
 		view: new View({
 			projection,
 			center: [MAP_SIZE / 2, MAP_SIZE / 2],
@@ -557,10 +585,11 @@ defineExpose({ flyTo, zoomBy, resetView, prefetchStyle });
 .map-tooltip {
 	position: absolute;
 	transform: translate(-50%, calc(-100% - 18px));
-	padding: 0.2rem 0.5rem;
-	border-radius: 0.25rem;
-	background: rgba(15, 15, 15, 0.9);
-	color: #f1ead2;
+	// The site's .tooltip-dark
+	padding: 5px 10px;
+	border-radius: var(--bs-border-radius);
+	background: rgba(0, 0, 0, 0.7);
+	color: #fff;
 	font-size: 0.8125rem;
 	white-space: nowrap;
 	pointer-events: none;

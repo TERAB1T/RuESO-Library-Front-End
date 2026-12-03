@@ -2,11 +2,11 @@
 import { computed, h, nextTick, onBeforeUnmount, onMounted, onServerPrefetch, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useHead } from '@unhead/vue';
-import { faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont, faLayerGroup, faLink, faMagnifyingGlass, faMinus, faPlus, faXmark } from '@fortawesome/free-solid-svg-icons';
+import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont, faLayerGroup, faLink, faMagnifyingGlass, faMinus, faPlus, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { ITEM_CATEGORY_NAMES, POINT_COLORS, ZONE_ALLOWED, ZONE_BLOCKED, ZONE_COLORS, ZONE_WATER, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { ITEM_CATEGORY_NAMES, LAYER_COLOR_COUNT, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_BLOCKED, ZONE_COLORS, ZONE_NUKE_PROTECTED, ZONE_WATER, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -42,12 +42,11 @@ const highlightId = ref<string | null>(null);
 const activeLayers = ref<string[]>([]);
 // Items and resources on the map: 'i-<item id>' or 'c-<component id>'; each has its own color, so there are as many as colors
 const activeFinds = ref<string[]>([]);
-const MAX_FINDS = POINT_COLORS.length - 6;
+const MAX_FINDS = POINT_COLORS.length - LAYER_COLOR_COUNT;
 const showIcons = ref(true);
 const showLabels = ref(true);
 const search = ref('');
 const showAllItemResults = ref(false);
-// The location list is long: it opens on demand, and on its own while searching
 // Icons as plain inline SVG sized in em: the FontAwesome component's styles are injected from JS, so in the SSR
 // markup (slow connection, page refresh) its icons rendered at full size until the script ran
 const Icon: FunctionalComponent<{ icon: IconDefinition }> = ({ icon }) => {
@@ -59,14 +58,17 @@ const Icon: FunctionalComponent<{ icon: IconDefinition }> = ({ icon }) => {
 };
 Icon.props = ['icon'];
 
-const isLocationListOpen = ref(false);
-const isResourceListOpen = ref(false);
+const tab = ref<'layers' | 'locations'>('layers');
+const isObjectsOpen = ref(true);
+// Long lists, opened on demand
+const isOresOpen = ref(false);
+const isJunkOpen = ref(false);
 // Mobile: the panel covers the map; desktop: it can be collapsed to give the map the whole width
 const isPanelOpen = ref(false);
 const isPanelCollapsed = ref(false);
 // The panel lies over the map, so collapsing it never resizes the canvas; the map keeps its center clear of it.
 // Must match $panel-width and the mobile breakpoint in the styles.
-const PANEL_WIDTH = 340;
+const PANEL_WIDTH = 480;
 const mobileQuery = import.meta.env.SSR ? null : window.matchMedia('(max-width: 767.98px)');
 const isMobile = ref(false);
 const onMobileChange = () => { isMobile.value = mobileQuery!.matches; };
@@ -74,7 +76,7 @@ const coveredLeft = computed(() => isMobile.value || isPanelCollapsed.value ? 0 
 
 const canvas = ref<InstanceType<typeof F76MapCanvas>>();
 
-// The style list opens on hover; a tap (no hover on touch) opens it until a choice or a tap elsewhere
+// The map menu opens on hover; a tap (no hover on touch) opens it until a choice or a tap elsewhere
 const styleMenu = ref<HTMLElement>();
 const isStyleMenuOpen = ref(false);
 const onDocumentPointerDown = (e: PointerEvent) => {
@@ -111,12 +113,57 @@ const listMarkers = computed(() => {
 });
 
 const layers = computed(() => mapData.value?.layers ?? []);
+const zoneLayers = computed(() => layers.value.filter(l => l.kind === 'zones'));
+// The API sorts layers by name; object layers go in this order, unlisted ones after them by name
+const POINT_LAYER_ORDER = ['magazines', 'bobbleheads', 'abraxodyne-intel', 'pint-sized-slasher-masks', 'brains-in-jars'];
+const pointLayerRank = (id: string) => {
+	const i = POINT_LAYER_ORDER.indexOf(id);
+	return i < 0 ? POINT_LAYER_ORDER.length : i;
+};
+const pointLayers = computed(() => layers.value
+	.filter(l => l.kind !== 'zones')
+	.sort((a, b) => pointLayerRank(a.id) - pointLayerRank(b.id)));
 const layerQueries = useFetchMapLayers(computed(() => activeLayers.value));
+
+// Collected objects, { layer id: { object form ID: copies } }: kept in this browser only, so the first mark warns about it
+const COLLECTED_KEY = 'f76-map-collected';
+const COLLECTED_NOTICE_KEY = 'f76-map-collected-notice';
+const collected = ref<Record<string, Record<string, number>>>({});
+const isCollectedNoticeShown = ref(false);
+const isCollected = (layerId: string, formId: string) => !!collected.value[layerId]?.[formId];
+const collectedCount = (layerId: string) => Object.values(collected.value[layerId] ?? {}).reduce((sum, n) => sum + n, 0);
+
+const loadCollected = () => {
+	try {
+		const saved: unknown = JSON.parse(localStorage.getItem(COLLECTED_KEY) ?? '{}');
+		if (saved && typeof saved === 'object' && !Array.isArray(saved)) collected.value = saved as typeof collected.value;
+	} catch {
+		// A broken value is dropped with the next mark
+	}
+};
+
+const toggleCollected = (point: F76MapPoint) => {
+	if (!point.layerId || !point.formId) return;
+	const layer = { ...collected.value[point.layerId] };
+	if (layer[point.formId]) delete layer[point.formId];
+	else {
+		layer[point.formId] = point.count;
+		if (!localStorage.getItem(COLLECTED_NOTICE_KEY)) isCollectedNoticeShown.value = true;
+	}
+	collected.value = { ...collected.value, [point.layerId]: layer };
+	localStorage.setItem(COLLECTED_KEY, JSON.stringify(collected.value));
+};
+
+const acceptCollectedNotice = () => {
+	localStorage.setItem(COLLECTED_NOTICE_KEY, '1');
+	isCollectedNoticeShown.value = false;
+};
 const layerColor = (id: string) => {
 	const layer = layers.value.find(l => l.id === id);
 	if (layer?.kind !== 'zones') return POINT_COLORS[layerColorIndex(id, layers.value.indexOf(layer!))];
 	if (id === 'camp') return `linear-gradient(135deg, ${ZONE_COLORS[ZONE_ALLOWED]![1]} 50%, ${ZONE_COLORS[ZONE_BLOCKED]![1]} 50%)`;
 	if (id === 'fishing') return ZONE_COLORS[ZONE_WATER]![1];
+	if (id === 'nuke-zones') return `conic-gradient(${Object.values(NUKE_FLUX).map(f => ZONE_COLORS[f.color]![1]).join(', ')})`;
 	return `conic-gradient(${regions.value.map((r, i) => ZONE_COLORS[regionZoneColor(r.formId, i)]![1]).join(', ')})`;
 };
 
@@ -142,11 +189,13 @@ const layerPoints = computed((): F76MapPoint[] => activeLayers.value.flatMap((id
 			isPts: o.isPts,
 			formId: o.formId,
 			colorIndex,
+			layerId: id,
+			collected: isCollected(id, o.formId),
 		}));
 }));
 
-// Area layers: regions at the bottom, then water, then C.A.M.P. zones on top
-const ZONE_LAYER_ORDER = ['regions', 'fishing', 'camp'];
+// Area layers: regions at the bottom, then water, nuke zones, and C.A.M.P. zones on top
+const ZONE_LAYER_ORDER = ['regions', 'fishing', 'nuke-zones', 'camp'];
 const regionIndex = computed(() => new Map(regions.value.map((r, i) => [r.formId, i])));
 
 const zones = computed((): F76MapZone[] => activeLayers.value
@@ -157,6 +206,14 @@ const zones = computed((): F76MapZone[] => activeLayers.value
 		const region = regionNames.value.get(z.kind);
 		if (id === 'camp')
 			return { rings: z.rings, color: z.kind === 'blocked' ? ZONE_BLOCKED : ZONE_ALLOWED, tooltip: z.kind === 'blocked' ? 'Здесь нельзя поставить C.A.M.P.' : null };
+		if (id === 'nuke-zones') {
+			if (z.kind === 'protected')
+				return { rings: z.rings, color: ZONE_NUKE_PROTECTED, tooltip: 'Защищенная зона: сюда нельзя нанести ядерный удар' };
+			// A strike: "<flux color>:<plants inside>"
+			const [flux, count] = z.kind.split(':');
+			const { name, color } = NUKE_FLUX[flux!]!;
+			return { rings: z.rings, color, tooltip: name, label: count };
+		}
 		if (id === 'fishing')
 			return { rings: z.rings, color: ZONE_WATER, tooltip: region ? `Рыбалка: рыба региона «${region}»` : 'Рыбалка' };
 		return { rings: z.rings, color: regionZoneColor(z.kind, regionIndex.value.get(z.kind) ?? 0), tooltip: region ?? null };
@@ -202,6 +259,13 @@ const finds = computed(() => activeFinds.value.map((key, i) => {
 	return { key, name, isComponent, count, color: POINT_COLORS[itemColorIndex(i)] };
 }));
 
+// Finds from the search: ores and junk components have their own toggles in the panel
+const searchFinds = computed(() => finds.value.filter(f => !f.isComponent && !ores.value.some(o => `i-${o.id}` === f.key)));
+const activeObjects = computed(() => pointLayers.value.filter(l => activeLayers.value.includes(l.id)).length);
+const activeOres = computed(() => ores.value.filter(o => activeFinds.value.includes(`i-${o.id}`)).length);
+const activeJunk = computed(() => activeFinds.value.filter(key => key.startsWith('c-')).length);
+const activeCount = computed(() => activeLayers.value.length + activeFinds.value.length);
+
 const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key, i) => {
 	const data = findQueries.value[i]?.data;
 	if (!data) return [];
@@ -221,6 +285,8 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 		isPts: isPts === 1,
 		formId: null,
 		colorIndex,
+		layerId: null,
+		collected: false,
 	}));
 }));
 
@@ -280,6 +346,12 @@ const toggleFind = (key: string) => {
 	updateQuery();
 };
 
+const resetLayers = () => {
+	activeLayers.value = [];
+	activeFinds.value = [];
+	updateQuery();
+};
+
 const findColor = (key: string) => {
 	const i = activeFinds.value.indexOf(key);
 	return i < 0 ? null : POINT_COLORS[itemColorIndex(i)];
@@ -288,6 +360,16 @@ const findColor = (key: string) => {
 const setStyle = (style: F76MapStyle) => {
 	mapStyle.value = style;
 	isStyleMenuOpen.value = false;
+	updateQuery();
+};
+
+const toggleIcons = () => {
+	showIcons.value = !showIcons.value;
+	updateQuery();
+};
+
+const toggleLabels = () => {
+	showLabels.value = !showLabels.value;
 	updateQuery();
 };
 
@@ -335,6 +417,7 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
 	onMobileChange();
+	loadCollected();
 	mobileQuery!.addEventListener('change', onMobileChange);
 	document.addEventListener('pointerdown', onDocumentPointerDown);
 	const { m, region, style, layers: layerParam, find, icons, labels } = route.query;
@@ -377,7 +460,7 @@ const copyLink = async () => {
 
 const headInput = computed((): ReactiveHead => {
 	const link = 'https://rueso.ru/f76-map/';
-	const image = 'https://rueso.ru/public/img/main-card-fallout.jpg';
+	const image = 'https://rueso.ru/public/img/main-card-map.jpg';
 
 	return {
 		title: TITLE,
@@ -411,9 +494,8 @@ useHead(headInput);
 		<aside class="map-panel" :class="{ open: isPanelOpen }">
 			<header class="map-panel-header">
 				<h1>{{ TITLE }}</h1>
-				<p class="map-panel-meta">
-					<template v-if="locations.length">{{ locations.length }} локаций</template>
-					<template v-if="updatedData?.lastModified"> · обновлено <time :datetime="formatDateTime(updatedData.lastModified)">{{ updatedData.lastModified }}</time></template>
+				<p v-if="updatedData?.lastModified" class="map-panel-meta">
+					Последнее обновление: <time :datetime="formatDateTime(updatedData.lastModified)">{{ updatedData.lastModified }}</time>
 				</p>
 			</header>
 
@@ -425,172 +507,217 @@ useHead(headInput);
 				</button>
 			</div>
 
-			<div class="map-panel-scroll">
-				<section v-if="query" class="map-section map-section-list">
-					<div class="map-section-title">
-						Предметы
-						<span v-if="catalog" class="map-section-count">{{ componentResults.length + itemResults.length }}</span>
-					</div>
-
-					<ul class="map-list">
-						<li v-for="c in componentResults" :key="c.formId">
-							<button type="button" class="map-list-item" :class="{ active: findColor(`c-${c.formId}`) }" @click="toggleFind(`c-${c.formId}`)">
-								<span class="map-find-dot" :style="{ background: findColor(`c-${c.formId}`) ?? undefined }"></span>
-								<span class="map-list-name">
-									{{ c.nameRu }}
-									<span class="map-list-name-en">Ресурс: весь хлам, из которого он разбирается</span>
-								</span>
-							</button>
-						</li>
-					</ul>
-
-					<div v-if="isCatalogPending" class="skeleton placeholder-glow">
-						<span class="visually-hidden" role="status">Загрузка…</span>
-						<div v-for="n in 3" :key="n" class="map-list-item" aria-hidden="true">
-							<span class="placeholder map-find-dot"></span>
-							<span class="placeholder col-7"></span>
-						</div>
-					</div>
-
-					<ul v-else class="map-list">
-						<li v-for="item in visibleItemResults" :key="item.id">
-							<button type="button" class="map-list-item" :class="{ active: findColor(`i-${item.id}`) }" @click="toggleFind(`i-${item.id}`)">
-								<span class="map-find-dot" :style="{ background: findColor(`i-${item.id}`) ?? undefined }"></span>
-								<span class="map-list-name">
-									{{ item.nameRu }}
-									<span class="map-list-name-en">{{ ITEM_CATEGORY_NAMES[item.category] ?? item.category }} · {{ item.count }} шт. на карте</span>
-								</span>
-								<span v-if="item.isPts" class="badge text-bg-warning">PTS</span>
-							</button>
-						</li>
-						<li v-if="itemResults.length > visibleItemResults.length">
-							<button type="button" class="map-list-more" @click="showAllItemResults = true">Показать еще {{ itemResults.length - visibleItemResults.length }}</button>
-						</li>
-						<li v-if="catalog && !itemResults.length && !componentResults.length" class="map-list-empty">Предметов не найдено</li>
-					</ul>
-				</section>
-
-				<template v-else>
-					<section class="map-section">
-						<label class="map-section-title" for="map-region">Регион</label>
-						<select id="map-region" class="form-select form-select-sm" :value="regionId ?? ''" @change="setRegion(($event.target as HTMLSelectElement).value || null)">
-							<option value="">Вся Аппалачия ({{ locations.length }})</option>
-							<option v-for="r in regions" :key="r.formId" :value="r.formId">{{ r.nameRu }} ({{ regionCounts.get(r.formId) ?? 0 }})</option>
-						</select>
-					</section>
-
-					<section class="map-section">
-						<div class="map-section-title">Слои</div>
-						<label class="map-layer">
-							<img :src="iconUrl('TownMarker')" alt="" width="16" height="16" class="map-layer-icon">
-							<span class="map-layer-name">Значки локаций</span>
-							<span class="form-check form-switch m-0 ms-auto">
-								<input v-model="showIcons" class="form-check-input" type="checkbox" role="switch" @change="updateQuery">
-							</span>
-						</label>
-						<label class="map-layer">
-							<Icon :icon="faFont" class="map-layer-icon" />
-							<span class="map-layer-name">Названия локаций</span>
-							<span class="form-check form-switch m-0 ms-auto">
-								<input v-model="showLabels" class="form-check-input" type="checkbox" role="switch" @change="updateQuery">
-							</span>
-						</label>
-						<label v-for="l in layers" :key="l.id" class="map-layer">
-							<span class="map-layer-dot" :class="{ zone: l.kind === 'zones' }" :style="{ background: layerColor(l.id) }"></span>
-							<span class="map-layer-name">{{ l.nameRu }}</span>
-							<span v-if="l.isPts" class="badge text-bg-warning">PTS</span>
-							<!-- An area layer's count is the number of its source pieces, which means nothing to a visitor -->
-							<span v-if="l.kind !== 'zones'" class="map-layer-count">{{ l.count }}</span>
-							<span class="form-check form-switch m-0" :class="{ 'ms-auto': l.kind === 'zones' }">
-								<input class="form-check-input" type="checkbox" role="switch" :checked="activeLayers.includes(l.id)" @change="toggleLayer(l.id)">
-							</span>
-						</label>
-						<p v-if="activeLayers.includes('camp')" class="map-hint map-layer-hint">
-							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_ALLOWED]![1] }"></span> — можно установить C.A.M.P.
-							<br>
-							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_BLOCKED]![1] }"></span> — нельзя установить C.A.M.P.
-						</p>
-						<p v-if="activeLayers.includes('fishing')" class="map-hint map-layer-hint">
-							Вода, где под поплавком хватает глубины. Рыба зависит от региона: он в подсказке при наведении.
-						</p>
-					</section>
-
-					<section v-if="finds.length" class="map-section">
-						<div class="map-section-title">Найдено на карте</div>
-						<div v-for="f in finds" :key="f.key" class="map-layer">
-							<span class="map-layer-dot" :style="{ background: f.color }"></span>
-							<span class="map-layer-name">{{ f.name }}<span v-if="f.isComponent" class="map-find-kind"> · ресурс</span></span>
-							<span class="map-layer-count">{{ f.count ?? '…' }}</span>
-							<button type="button" class="map-find-remove" :aria-label="`Убрать «${f.name}» с карты`" @click="toggleFind(f.key)">
-								<Icon :icon="faXmark" />
-							</button>
-						</div>
-					</section>
-					<section v-if="ores.length || components.length" class="map-section">
-						<button type="button" class="map-section-title map-section-toggle" :aria-expanded="isResourceListOpen" @click="isResourceListOpen = !isResourceListOpen">
-							Ресурсы
-							<Icon :icon="faChevronDown" class="map-section-chevron" :class="{ open: isResourceListOpen }" />
-						</button>
-						<template v-if="isResourceListOpen">
-							<div class="map-subtitle">Рудные жилы</div>
-							<div class="map-chip-list">
-								<button v-for="o in ores" :key="o.id" type="button" class="map-chip-button" :class="{ active: findColor(`i-${o.id}`) }" :style="{ '--find-color': findColor(`i-${o.id}`) ?? undefined }" @click="toggleFind(`i-${o.id}`)">{{ o.nameRu }}</button>
-							</div>
-							<div class="map-subtitle">Хлам, который разбирается на</div>
-							<div class="map-chip-list">
-								<button v-for="c in components" :key="c.formId" type="button" class="map-chip-button" :class="{ active: findColor(`c-${c.formId}`) }" :style="{ '--find-color': findColor(`c-${c.formId}`) ?? undefined }" @click="toggleFind(`c-${c.formId}`)">{{ c.nameRu }}</button>
-							</div>
-							<p class="map-hint">Любой предмет из мира — через поиск: «чайник», «мешок цемента», «секач».</p>
-						</template>
-					</section>
-
-				</template>
-
-				<section class="map-section map-section-list">
-					<button v-if="!query" type="button" class="map-section-title map-section-toggle" :aria-expanded="isLocationListOpen" @click="isLocationListOpen = !isLocationListOpen">
-						Локации
-						<span class="map-section-count">{{ listMarkers.length }}</span>
-						<Icon :icon="faChevronDown" class="map-section-chevron" :class="{ open: isLocationListOpen }" />
+			<ul v-if="!query" class="nav nav-tabs nav-fill map-tabs" role="tablist">
+				<li class="nav-item" role="presentation">
+					<button type="button" class="nav-link" :class="{ active: tab === 'layers' }" role="tab" :aria-selected="tab === 'layers'" @click="tab = 'layers'">
+						Слои<span v-if="activeCount" class="map-tab-count">{{ activeCount }}</span>
 					</button>
-					<div v-else class="map-section-title">
-						Локации
-						<span class="map-section-count">{{ listMarkers.length }}</span>
-					</div>
+				</li>
+				<li class="nav-item" role="presentation">
+					<button type="button" class="nav-link" :class="{ active: tab === 'locations' }" role="tab" :aria-selected="tab === 'locations'" @click="tab = 'locations'">
+						Локации<span v-if="locations.length" class="map-tab-count">{{ mapMarkers.length }}</span>
+					</button>
+				</li>
+			</ul>
 
-					<template v-if="isLocationListOpen || query">
-						<div v-if="isMapPending" class="skeleton placeholder-glow">
+			<div class="map-panel-scroll">
+				<template v-if="query">
+					<section class="map-group">
+						<h2 class="map-group-title">
+							Предметы
+							<span v-if="catalog" class="map-group-count">{{ componentResults.length + itemResults.length }}</span>
+						</h2>
+
+						<ul class="map-list">
+							<li v-for="c in componentResults" :key="c.formId">
+								<button type="button" class="map-list-item" :aria-pressed="!!findColor(`c-${c.formId}`)" @click="toggleFind(`c-${c.formId}`)">
+									<span class="map-mark" :class="{ off: !findColor(`c-${c.formId}`) }" :style="{ background: findColor(`c-${c.formId}`) ?? undefined }"></span>
+									<span class="map-list-name">
+										{{ c.nameRu }}
+										<span class="map-list-sub">Ресурс: весь хлам, из которого он разбирается</span>
+									</span>
+								</button>
+							</li>
+						</ul>
+
+						<div v-if="isCatalogPending" class="skeleton placeholder-glow">
 							<span class="visually-hidden" role="status">Загрузка…</span>
-							<div v-for="n in SKELETON_ROWS" :key="n" class="map-list-item" aria-hidden="true">
-								<span class="placeholder map-list-icon"></span>
-								<span class="placeholder col-8"></span>
+							<div v-for="n in 3" :key="n" class="map-list-item" aria-hidden="true">
+								<span class="placeholder map-mark"></span>
+								<span class="placeholder col-7"></span>
 							</div>
-						</div>
-
-						<div v-else-if="isMapError" class="alert alert-danger mt-2">
-							Не удалось загрузить карту. Попробуйте обновить страницу.
 						</div>
 
 						<ul v-else class="map-list">
-							<li v-for="m in listMarkers" :id="`map-item-${m.formId}`" :key="m.formId">
-								<button
-									type="button"
-									class="map-list-item"
-									:class="{ active: m.formId === selectedId }"
-									@click="selectMarker(m.formId, true)"
-									@mouseenter="highlightId = m.formId"
-									@mouseleave="highlightId = null"
-								>
-									<img :src="iconUrl(m.icon)" alt="" width="24" height="24" class="map-list-icon" loading="lazy">
+							<li v-for="item in visibleItemResults" :key="item.id">
+								<button type="button" class="map-list-item" :aria-pressed="!!findColor(`i-${item.id}`)" @click="toggleFind(`i-${item.id}`)">
+									<span class="map-mark" :class="{ off: !findColor(`i-${item.id}`) }" :style="{ background: findColor(`i-${item.id}`) ?? undefined }"></span>
 									<span class="map-list-name">
-										{{ m.nameRu }}
-										<span v-if="m.nameEn !== m.nameRu" class="map-list-name-en">{{ m.nameEn }}</span>
+										{{ item.nameRu }}
+										<span class="map-list-sub">{{ ITEM_CATEGORY_NAMES[item.category] ?? item.category }}, {{ item.count }} шт. на карте</span>
 									</span>
-									<span v-if="m.isPts" class="badge text-bg-warning">PTS</span>
+									<span v-if="item.isPts" class="map-pts">PTS</span>
 								</button>
 							</li>
-							<li v-if="!listMarkers.length" class="map-list-empty">Локаций не найдено</li>
+							<li v-if="itemResults.length > visibleItemResults.length">
+								<button type="button" class="map-list-more" @click="showAllItemResults = true">Показать еще {{ itemResults.length - visibleItemResults.length }}</button>
+							</li>
+							<li v-if="catalog && !itemResults.length && !componentResults.length" class="map-list-empty">Предметов не найдено</li>
 						</ul>
+					</section>
+				</template>
+
+				<template v-else-if="tab === 'layers'">
+					<!-- Always shown: appearing on the first toggle, it pushed the clicked row down -->
+					<div class="map-active">
+						<template v-if="activeCount">Включено на карте: {{ activeCount }}</template>
+						<span v-else class="map-active-none">Слои не включены</span>
+						<button type="button" class="map-reset" :class="{ hidden: !activeCount }" :tabindex="activeCount ? undefined : -1" @click="resetLayers">Выключить все</button>
+					</div>
+
+					<section class="map-group">
+						<h2 class="map-group-title">Основное</h2>
+						<div class="map-grid">
+							<button type="button" class="map-toggle" :aria-pressed="showIcons" @click="toggleIcons">
+								<img :src="iconUrl('TownMarker')" alt="" width="16" height="16" class="map-toggle-icon">
+								<span class="map-toggle-name">Значки локаций</span>
+							</button>
+							<button type="button" class="map-toggle" :aria-pressed="showLabels" @click="toggleLabels">
+								<Icon :icon="faFont" class="map-toggle-icon" />
+								<span class="map-toggle-name">Названия локаций</span>
+							</button>
+							<!-- No count: an area layer's count is the number of its source pieces, which means nothing to a visitor -->
+							<button v-for="l in zoneLayers" :key="l.id" type="button" class="map-toggle" :aria-pressed="activeLayers.includes(l.id)" @click="toggleLayer(l.id)">
+								<span class="map-mark zone" :style="{ background: layerColor(l.id) }"></span>
+								<span class="map-toggle-name">{{ l.nameRu }}<span v-if="l.isPts" class="map-pts">PTS</span></span>
+							</button>
+						</div>
+						<p v-if="activeLayers.includes('camp')" class="map-hint">
+							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_ALLOWED]![1] }"></span> можно установить C.A.M.P.,
+							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_BLOCKED]![1] }"></span> нельзя.
+						</p>
+						<p v-if="activeLayers.includes('fishing')" class="map-hint">
+							Вода, где под поплавком хватает глубины. Рыба зависит от региона: он в подсказке при наведении.
+						</p>
+						<template v-if="activeLayers.includes('nuke-zones')">
+							<p class="map-hint">
+								Затемнена защищенная зона: сюда нельзя нанести ядерный удар. Круги — по три удара на каждый флюс,
+								которые накрывают больше всего растений: в зоне удара они облучаются и дают сырой флюс. Число в круге — сколько там растений.
+							</p>
+							<p class="map-hint">
+								<template v-for="(f, key, i) in NUKE_FLUX" :key="key">
+									<span class="map-legend" :style="{ background: ZONE_COLORS[f.color]![1] }"></span> {{ f.name }}{{ i < Object.keys(NUKE_FLUX).length - 1 ? ', ' : '.' }}
+								</template>
+							</p>
+						</template>
+					</section>
+
+					<section v-if="searchFinds.length" class="map-group">
+						<h2 class="map-group-title">Из поиска</h2>
+						<div class="map-grid">
+							<button v-for="f in searchFinds" :key="f.key" type="button" class="map-toggle" aria-pressed="true" :title="`Убрать «${f.name}» с карты`" @click="toggleFind(f.key)">
+								<span class="map-mark" :style="{ background: f.color }"></span>
+								<span class="map-toggle-name">{{ f.name }}</span>
+								<span class="map-toggle-count">{{ f.count ?? '' }}</span>
+							</button>
+						</div>
+					</section>
+
+					<section v-if="pointLayers.length" class="map-group">
+						<h2 class="map-group-title">
+							<button type="button" class="map-group-toggle" :aria-expanded="isObjectsOpen" @click="isObjectsOpen = !isObjectsOpen">
+								Объекты<span v-if="activeObjects" class="map-group-count">включено: {{ activeObjects }}</span>
+								<Icon :icon="faChevronDown" class="map-group-chevron" />
+							</button>
+						</h2>
+						<div v-if="isObjectsOpen" class="map-grid">
+							<button v-for="l in pointLayers" :key="l.id" type="button" class="map-toggle" :aria-pressed="activeLayers.includes(l.id)" @click="toggleLayer(l.id)">
+								<span class="map-mark" :style="{ background: layerColor(l.id) }"></span>
+								<span class="map-toggle-name">{{ l.nameRu }}<span v-if="l.isPts" class="map-pts">PTS</span></span>
+								<span class="map-toggle-count">{{ collectedCount(l.id) ? `${collectedCount(l.id)} / ${l.count}` : l.count }}</span>
+							</button>
+						</div>
+						<p v-if="isObjectsOpen" class="map-hint">Нажмите на точку на карте, чтобы отметить ее собранной.</p>
+					</section>
+
+					<section v-if="ores.length" class="map-group">
+						<h2 class="map-group-title">
+							<button type="button" class="map-group-toggle" :aria-expanded="isOresOpen" @click="isOresOpen = !isOresOpen">
+								Рудные жилы<span v-if="activeOres" class="map-group-count">включено: {{ activeOres }}</span>
+								<Icon :icon="faChevronDown" class="map-group-chevron" />
+							</button>
+						</h2>
+						<div v-if="isOresOpen" class="map-grid">
+							<button v-for="o in ores" :key="o.id" type="button" class="map-toggle" :aria-pressed="!!findColor(`i-${o.id}`)" @click="toggleFind(`i-${o.id}`)">
+								<span class="map-mark" :style="{ background: findColor(`i-${o.id}`) ?? undefined }"></span>
+								<span class="map-toggle-name">{{ o.nameRu }}</span>
+								<span class="map-toggle-count">{{ o.count }}</span>
+							</button>
+						</div>
+					</section>
+
+					<section v-if="components.length" class="map-group">
+						<h2 class="map-group-title">
+							<button type="button" class="map-group-toggle" :aria-expanded="isJunkOpen" @click="isJunkOpen = !isJunkOpen">
+								Хлам<span v-if="activeJunk" class="map-group-count">включено: {{ activeJunk }}</span>
+								<Icon :icon="faChevronDown" class="map-group-chevron" />
+							</button>
+						</h2>
+						<div v-if="isJunkOpen" class="map-grid">
+							<button v-for="c in components" :key="c.formId" type="button" class="map-toggle" :aria-pressed="!!findColor(`c-${c.formId}`)" @click="toggleFind(`c-${c.formId}`)">
+								<span class="map-mark" :style="{ background: findColor(`c-${c.formId}`) ?? undefined }"></span>
+								<span class="map-toggle-name">{{ c.nameRu }}</span>
+							</button>
+						</div>
+						<p v-if="isJunkOpen" class="map-hint">Любой предмет из мира можно найти поиском: «чайник», «мешок цемента», «секач».</p>
+					</section>
+				</template>
+
+				<section v-if="query || tab === 'locations'" class="map-group">
+					<h2 v-if="query" class="map-group-title">
+						Локации
+						<span class="map-group-count">{{ listMarkers.length }}</span>
+					</h2>
+					<template v-else>
+						<label class="visually-hidden" for="map-region">Регион</label>
+						<select id="map-region" class="form-select map-region" :value="regionId ?? ''" @change="setRegion(($event.target as HTMLSelectElement).value || null)">
+							<option value="">Вся Аппалачия ({{ locations.length }})</option>
+							<option v-for="r in regions" :key="r.formId" :value="r.formId">{{ r.nameRu }} ({{ regionCounts.get(r.formId) ?? 0 }})</option>
+						</select>
 					</template>
+
+					<div v-if="isMapPending" class="skeleton placeholder-glow">
+						<span class="visually-hidden" role="status">Загрузка…</span>
+						<div v-for="n in SKELETON_ROWS" :key="n" class="map-list-item" aria-hidden="true">
+							<span class="placeholder map-list-icon"></span>
+							<span class="placeholder col-8"></span>
+						</div>
+					</div>
+
+					<div v-else-if="isMapError" class="alert alert-danger mt-2">
+						Не удалось загрузить карту. Попробуйте обновить страницу.
+					</div>
+
+					<ul v-else class="map-list">
+						<li v-for="m in listMarkers" :id="`map-item-${m.formId}`" :key="m.formId">
+							<button
+								type="button"
+								class="map-list-item"
+								:class="{ active: m.formId === selectedId }"
+								@click="selectMarker(m.formId, true)"
+								@mouseenter="highlightId = m.formId"
+								@mouseleave="highlightId = null"
+							>
+								<img :src="iconUrl(m.icon)" alt="" width="24" height="24" class="map-list-icon" loading="lazy">
+								<span class="map-list-name">
+									{{ m.nameRu }}
+									<span v-if="m.nameEn !== m.nameRu" class="map-list-sub">{{ m.nameEn }}</span>
+								</span>
+								<span v-if="m.isPts" class="map-pts">PTS</span>
+							</button>
+						</li>
+						<li v-if="!listMarkers.length" class="map-list-empty">Локаций не найдено</li>
+					</ul>
 				</section>
 			</div>
 
@@ -620,12 +747,13 @@ useHead(headInput);
 				<button type="button" class="map-style-button" aria-label="Подложка карты" aria-haspopup="true" :aria-expanded="isStyleMenuOpen" @click="isStyleMenuOpen = !isStyleMenuOpen" @focus="canvas?.prefetchStyle(otherStyle)">
 					<Icon :icon="faLayerGroup" />
 				</button>
-				<div class="map-style-list" role="radiogroup" aria-label="Подложка карты">
-					<label v-for="style in MAP_STYLES" :key="style" class="map-style-option">
-						<input type="radio" name="map-style" :value="style" :checked="mapStyle === style" @change="setStyle(style)">
-						{{ MAP_STYLE_TITLES[style] }}
-					</label>
-				</div>
+				<ul class="map-style-list dropdown-menu">
+					<li v-for="style in MAP_STYLES" :key="style">
+						<button type="button" class="dropdown-item" :class="{ active: mapStyle === style }" :aria-current="mapStyle === style ? 'true' : undefined" @click="setStyle(style)">
+							<Icon :icon="faCheck" class="map-menu-check" />{{ MAP_STYLE_TITLES[style] }}
+						</button>
+					</li>
+				</ul>
 			</div>
 
 			<div class="map-controls" role="group" aria-label="Масштаб">
@@ -681,6 +809,7 @@ useHead(headInput);
 						<span v-if="selectedPoint.regionFormId" class="map-chip">{{ regionNames.get(selectedPoint.regionFormId) }}</span>
 						<span v-if="selectedPoint.inside && selectedPoint.count > 1" class="map-chip">Внутри: {{ selectedPoint.count }}</span>
 						<span v-if="selectedPoint.isPts" class="map-chip map-chip-pts">Новое на PTS</span>
+						<span v-if="selectedPoint.collected" class="map-chip"><Icon :icon="faCheck" /> Собрано</span>
 					</div>
 
 					<p v-if="selectedPoint.inside" class="map-card-note">Точка стоит у входа в помещение.</p>
@@ -691,20 +820,37 @@ useHead(headInput);
 					</dl>
 				</template>
 
-				<button type="button" class="map-card-action" @click="copyLink">
-					<Icon :icon="faLink" />
-					{{ linkCopied ? 'Ссылка скопирована' : 'Скопировать ссылку' }}
-				</button>
+				<div v-if="isCollectedNoticeShown && selectedPoint?.collected" class="alert alert-info map-card-alert" role="alert">
+					<strong>Внимание!</strong> Отметки хранятся только в этом браузере. Не очищайте кэш и данные сайта, иначе они пропадут.
+					<button type="button" class="btn btn-primary btn-sm" @click="acceptCollectedNotice">Понятно</button>
+				</div>
+
+				<div class="map-card-actions">
+					<button v-if="selectedPoint?.layerId" type="button" class="btn btn-primary btn-sm map-card-action" @click="toggleCollected(selectedPoint)">
+						<Icon :icon="selectedPoint.collected ? faXmark : faCheck" />
+						{{ selectedPoint.collected ? 'Снять отметку' : 'Отметить собранным' }}
+					</button>
+					<button type="button" class="btn btn-sm map-card-action" :class="selectedPoint?.layerId ? 'btn-outline-secondary' : 'btn-primary'" @click="copyLink">
+						<Icon :icon="faLink" />
+						{{ linkCopied ? 'Ссылка скопирована' : 'Скопировать ссылку' }}
+					</button>
+				</div>
 			</div>
 		</div>
 	</div>
 </template>
 
 <style scoped lang="scss">
-$panel-width: 340px;
-$map-surface: rgba(24, 24, 22, 0.94);
-$map-text: #f1ead2;
-$map-muted: rgba(241, 234, 210, 0.62);
+// The site's own palette (main.scss, the catalogs' sidebar and fields)
+$panel-width: 480px;
+$panel-pad: 1.25rem;
+$muted: #a1a1aa;
+$line: #3f3f46;
+$field-bg: #21222d;
+$field-hover-bg: #2c2d33;
+$field-focus-bg: #2b2b36;
+$control-bg: #22222b;
+$pts-bg: #a2295f;
 
 .map-page {
 	position: relative;
@@ -723,8 +869,8 @@ $map-muted: rgba(241, 234, 210, 0.62);
 	display: flex;
 	flex-direction: column;
 	width: $panel-width;
-	border-right: 1px solid var(--bs-border-color);
-	background: var(--bs-body-bg);
+	border-right: 1px solid $line;
+	background: var(--bs-block-bg);
 	transition: transform 0.25s cubic-bezier(0, 0, 0.2, 1);
 	z-index: 20;
 
@@ -734,29 +880,39 @@ $map-muted: rgba(241, 234, 210, 0.62);
 }
 
 .map-panel-header {
-	padding: 1rem 1rem 0.75rem;
+	padding: 1.25rem $panel-pad 1rem;
 
 	h1 {
-		font-size: 1.15rem;
-		font-weight: 600;
-		margin-bottom: 0.2rem;
+		margin: 0;
+		font-size: 1.25rem;
+		font-weight: 500;
 	}
 }
 
 .map-panel-meta {
-	margin: 0;
-	font-size: 0.8125rem;
-	color: var(--bs-secondary-color);
+	margin: 0.3rem 0 0;
+	font-size: 0.85rem;
+	font-style: italic;
+	color: $muted;
 }
 
+// The catalogs' "Фильтр по названию" field
 .map-search {
 	position: relative;
-	margin: 0 1rem 0.75rem;
+	margin: 0 $panel-pad 0.5rem;
 
 	.form-control {
-		padding-left: 2.25rem;
+		padding-left: 40px;
 		padding-right: 2.25rem;
-		border-radius: 2rem;
+		background-color: $field-bg;
+
+		&:hover {
+			background-color: $field-hover-bg;
+		}
+
+		&:focus {
+			background-color: $field-focus-bg;
+		}
 	}
 
 	// The browser's own clear button would duplicate ours
@@ -767,269 +923,320 @@ $map-muted: rgba(241, 234, 210, 0.62);
 
 .map-search-icon {
 	position: absolute;
-	left: 0.9rem;
+	left: 13px;
 	top: 50%;
 	transform: translateY(-50%);
-	color: var(--bs-secondary-color);
+	color: #9aa0a6;
 	pointer-events: none;
 }
 
 .map-search-clear {
 	position: absolute;
-	right: 0.5rem;
+	right: 0.4rem;
 	top: 50%;
 	transform: translateY(-50%);
 	width: 1.75rem;
 	height: 1.75rem;
 	border: 0;
-	border-radius: 50%;
 	background: transparent;
-	color: var(--bs-secondary-color);
+	color: $muted;
+	transition: color 0.15s;
 
 	&:hover {
-		background: var(--bs-tertiary-bg);
-		color: var(--bs-body-color);
+		color: var(--bs-primary);
 	}
+}
+
+// The site's tabs (main.scss), flat inside the panel
+.map-tabs {
+	flex-shrink: 0;
+	border-radius: 0;
+	border-bottom: 1px solid $line;
+
+	.nav-link {
+		padding: 0.75rem 1rem;
+	}
+}
+
+.map-tab-count {
+	margin-left: 0.4rem;
+	color: $muted;
 }
 
 .map-panel-scroll {
 	flex: 1;
 	min-height: 0;
+	padding: 0 $panel-pad 1.25rem;
 	overflow-y: auto;
 	// Reserve the scrollbar's space: otherwise the layer hints that appear make it show up and narrow the content
 	scrollbar-gutter: stable;
-	border-top: 1px solid var(--bs-border-color);
+	scrollbar-width: thin;
+	scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
 }
 
-.map-section {
-	padding: 0.75rem 1rem;
+.map-group {
+	margin-top: 1.25rem;
 
+	// Full-width rules between groups, as between the panel's header and tabs
 	& + & {
-		border-top: 1px solid var(--bs-border-color);
+		margin: 1.25rem (-$panel-pad) 0;
+		padding: 1.25rem $panel-pad 0;
+		border-top: 1px solid $line;
 	}
 }
 
-.map-section-list {
-	padding-left: 0;
-	padding-right: 0;
-
-	.map-section-title {
-		padding: 0 1rem;
-	}
-}
-
-.map-section-title {
-	display: flex;
-	align-items: center;
-	gap: 0.4rem;
-	margin-bottom: 0.4rem;
+// Caps set the group titles apart from the rows under them
+.map-group-title {
+	margin: 0 0 0.5rem;
 	font-size: 0.75rem;
 	font-weight: 600;
-	text-transform: uppercase;
 	letter-spacing: 0.05em;
-	color: var(--bs-secondary-color);
+	text-transform: uppercase;
+	color: $muted;
 }
 
-.map-section-count {
+.map-group-count {
+	margin-left: 0.4rem;
 	font-weight: 400;
+	letter-spacing: normal;
+	text-transform: none;
 }
 
-.map-section-toggle {
+.map-group-toggle {
+	display: flex;
+	align-items: center;
 	width: 100%;
-	padding: 0;
-	margin-bottom: 0;
+	padding: 0.25rem 0;
 	border: 0;
 	background: transparent;
+	color: inherit;
+	font: inherit;
+	letter-spacing: inherit;
+	// Bootstrap resets it on buttons
+	text-transform: inherit;
+	text-align: left;
+	transition: color 0.15s;
 
 	&:hover {
-		color: var(--bs-body-color);
+		color: var(--bs-primary);
 	}
 
-	&[aria-expanded="true"] {
-		margin-bottom: 0.4rem;
+	&:focus-visible {
+		outline: 2px solid var(--bs-primary);
+		outline-offset: 2px;
 	}
 }
 
-.map-section-chevron {
+.map-group-chevron {
 	margin-left: auto;
+	font-size: 0.7rem;
 	transition: transform 0.15s;
 
-	&.open {
+	[aria-expanded="true"] > & {
 		transform: rotate(180deg);
 	}
 }
 
-.map-subtitle {
-	margin: 0.35rem 0 0.3rem;
-	font-size: 0.8125rem;
-	color: var(--bs-secondary-color);
-}
-
-.map-chip-list {
+.map-active {
 	display: flex;
-	flex-wrap: wrap;
-	gap: 0.3rem;
+	align-items: baseline;
+	justify-content: space-between;
+	margin-top: 1rem;
+	font-size: 0.9rem;
 }
 
-.map-chip-button {
-	padding: 0.15rem 0.6rem;
-	border: 1px solid var(--bs-border-color);
-	border-radius: 1rem;
+.map-active-none {
+	color: $muted;
+}
+
+.map-reset {
+	padding: 0;
+	border: 0;
 	background: transparent;
-	color: var(--bs-body-color);
-	font-size: 0.8125rem;
+	color: var(--bs-link-color);
+	transition: color 0.2s;
 
 	&:hover {
-		background: var(--bs-tertiary-bg);
+		color: var(--bs-link-hover-color);
 	}
 
-	// The point color of the find, so the chip and its points read as one
-	&.active {
-		border-color: var(--find-color);
-		box-shadow: inset 0 0 0 1px var(--find-color);
-		background: color-mix(in srgb, var(--find-color) 18%, transparent);
+	&.hidden {
+		visibility: hidden;
+	}
+}
+
+// Two columns of toggles, the whole row turns a layer on: off rows are dimmed
+.map-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 2px 0.5rem;
+}
+
+.map-toggle {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	min-width: 0;
+	min-height: 2.25rem;
+	padding: 0.3rem 0.5rem;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: $muted;
+	font-size: 0.875rem;
+	line-height: 1.2;
+	text-align: left;
+	transition: color 0.15s, background-color 0.15s;
+
+	.map-mark {
+		opacity: 0.45;
+	}
+
+	&:hover {
+		color: var(--bs-primary);
+	}
+
+	&[aria-pressed="true"] {
+		background: $control-bg;
+		color: var(--bs-body-color);
+
+		.map-mark {
+			opacity: 1;
+		}
+
+		&:hover {
+			color: var(--bs-primary);
+		}
+	}
+
+	&:focus-visible {
+		outline: 2px solid var(--bs-primary);
+		outline-offset: -2px;
+	}
+}
+
+.map-toggle-name {
+	flex: 1;
+	min-width: 0;
+	hyphens: auto;
+
+	.map-pts {
+		margin-left: 0.3rem;
+		vertical-align: 1px;
+	}
+}
+
+.map-toggle-count {
+	flex: none;
+	font-size: 0.8rem;
+	color: $muted;
+}
+
+.map-toggle-icon {
+	flex: none;
+	width: 0.9rem;
+	height: 0.9rem;
+	object-fit: contain;
+	opacity: 0.45;
+
+	[aria-pressed="true"] > & {
+		opacity: 1;
+	}
+}
+
+// One marker for every row: a dot for points, a square for areas; no color yet is an empty ring
+.map-mark {
+	flex: none;
+	width: 0.7rem;
+	height: 0.7rem;
+	border-radius: 50%;
+	background: transparent;
+	box-shadow: inset 0 0 0 1.5px $muted;
+
+	&[style*="background"] {
+		box-shadow: none;
+	}
+
+	&.zone {
+		border-radius: 2px;
+	}
+
+	.map-list-item & {
+		margin: 0 0.4rem;
 	}
 }
 
 .map-hint {
-	margin: 0.5rem 0 0;
-	font-size: 0.8125rem;
-	color: var(--bs-secondary-color);
-}
-
-.map-layer-hint {
-	margin: 0 0 0.35rem;
+	margin: 0.6rem 0 0;
+	font-size: 0.85rem;
+	line-height: 1.4;
+	color: $muted;
 }
 
 .map-legend {
 	display: inline-block;
 	width: 0.6rem;
 	height: 0.6rem;
-	border-radius: 0.15rem;
-	vertical-align: baseline;
+	border-radius: 2px;
 }
 
-.map-find-dot {
-	width: 0.75rem;
-	height: 0.75rem;
-	flex-shrink: 0;
-	border-radius: 50%;
-	box-shadow: inset 0 0 0 1.5px var(--bs-secondary-color);
-	margin: 0 0.35rem;
+// The catalogs' PTS color, at the size of a list row
+.map-pts {
+	flex: none;
+	padding: 0.1rem 0.35rem;
+	border-radius: 4px;
+	background: $pts-bg;
+	color: #fff;
+	font-size: 0.65rem;
+	font-weight: 700;
+	line-height: 1.3;
 }
 
-.map-find-kind {
-	color: var(--bs-secondary-color);
-}
-
-.map-find-remove {
-	width: 1.6rem;
-	height: 1.6rem;
-	flex-shrink: 0;
-	border: 0;
-	border-radius: 50%;
-	background: transparent;
-	color: var(--bs-secondary-color);
-
-	&:hover {
-		background: var(--bs-tertiary-bg);
-		color: var(--bs-body-color);
-	}
-}
-
-.map-list-more {
-	width: 100%;
-	padding: 0.35rem 1rem;
-	border: 0;
-	background: transparent;
-	color: var(--bs-link-color);
-	font-size: 0.875rem;
-	text-align: left;
-
-	&:hover {
-		text-decoration: underline;
-	}
-}
-
-.map-layer {
-	display: flex;
-	align-items: center;
-	gap: 0.55rem;
-	padding: 0.35rem 0;
-	font-size: 0.9rem;
-	cursor: pointer;
-
-	.form-check-input {
-		cursor: pointer;
-	}
-}
-
-.map-layer-dot {
-	width: 0.75rem;
-	height: 0.75rem;
-	flex-shrink: 0;
-	border-radius: 50%;
-	box-shadow: 0 0 0 1.5px rgba(10, 18, 24, 0.9);
-
-	// Areas, not points
-	&.zone {
-		border-radius: 0.2rem;
-		opacity: 0.8;
-	}
-}
-
-.map-layer-icon {
-	width: 0.75rem;
-	height: 0.75rem;
-	flex-shrink: 0;
-	object-fit: contain;
-	color: var(--bs-secondary-color);
-	transform: scale(1.4);
-}
-
-.map-layer-name {
-	min-width: 0;
-}
-
-.map-layer-count {
-	margin-left: auto;
-	font-size: 0.8125rem;
-	color: var(--bs-secondary-color);
+.map-region {
+	margin-bottom: 0.75rem;
 }
 
 .map-list {
 	list-style: none;
-	margin: 0;
+	margin: 0 -0.5rem;
 	padding: 0;
 
 	// ~480 locations, a dozen of them on screen: the browser skips the layout of the rest.
-	// 43px is an item with an English subtitle; `auto` keeps the real size once an item has been shown.
+	// 45px is an item with an English subtitle; `auto` keeps the real size once an item has been shown.
 	> li {
 		content-visibility: auto;
-		contain-intrinsic-size: auto 43px;
+		contain-intrinsic-size: auto 45px;
 	}
 }
 
+// Rows like the catalogs' category list: gold text on hover, a gold row when active
 .map-list-item {
 	display: flex;
 	align-items: center;
 	gap: 0.65rem;
 	width: 100%;
-	padding: 0.35rem 1rem;
+	padding: 0.4rem 0.5rem;
 	border: 0;
+	border-radius: 6px;
 	background: transparent;
 	color: var(--bs-body-color);
 	text-align: left;
+	transition: color 0.15s;
 
 	&:hover {
-		background: var(--bs-tertiary-bg);
+		color: var(--bs-primary);
 	}
 
 	&.active {
-		background: var(--bs-primary-bg-subtle);
+		background: var(--bs-primary);
+		color: #000;
+
+		.map-list-sub {
+			color: rgba(0, 0, 0, 0.65);
+		}
 	}
 
-	.badge {
+	.map-pts {
 		margin-left: auto;
 	}
 }
@@ -1043,18 +1250,32 @@ $map-muted: rgba(241, 234, 210, 0.62);
 .map-list-name {
 	display: flex;
 	flex-direction: column;
-	line-height: 1.2;
-	font-size: 0.9rem;
+	line-height: 1.25;
 }
 
-.map-list-name-en {
-	font-size: 0.75rem;
-	color: var(--bs-secondary-color);
+.map-list-sub {
+	font-size: 0.8rem;
+	color: $muted;
+}
+
+.map-list-more {
+	width: 100%;
+	padding: 0.4rem 0.5rem;
+	border: 0;
+	background: transparent;
+	color: var(--bs-link-color);
+	font-size: 0.9rem;
+	text-align: left;
+	transition: color 0.2s;
+
+	&:hover {
+		color: var(--bs-link-hover-color);
+	}
 }
 
 .map-list-empty {
-	padding: 0.5rem 1rem;
-	color: var(--bs-secondary-color);
+	padding: 0.4rem 0.5rem;
+	color: $muted;
 }
 
 .skeleton .map-list-item {
@@ -1071,15 +1292,16 @@ $map-muted: rgba(241, 234, 210, 0.62);
 	transform: translateY(-50%);
 	width: 1.5rem;
 	height: 3rem;
-	border: 1px solid var(--bs-border-color);
+	border: 1px solid $line;
 	border-left: 0;
-	border-radius: 0 0.5rem 0.5rem 0;
-	background: var(--bs-body-bg);
-	color: var(--bs-secondary-color);
+	border-radius: 0 6px 6px 0;
+	background: var(--bs-block-bg);
+	color: $muted;
 	font-size: 0.75rem;
+	transition: color 0.15s;
 
 	&:hover {
-		color: var(--bs-body-color);
+		color: var(--bs-primary);
 	}
 }
 
@@ -1089,33 +1311,45 @@ $map-muted: rgba(241, 234, 210, 0.62);
 	min-width: 0;
 }
 
-// Floating controls over the map share one look
+// Floating controls over the map: the site's blocks, with a shadow to stand off the map
 @mixin map-floating {
 	border: 0;
-	background: $map-surface;
-	color: $map-text;
-	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+	background: var(--bs-block-bg);
+	color: var(--bs-body-color);
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+}
+
+@mixin map-icon-button {
+	width: 2.5rem;
+	height: 2.5rem;
+	border: 0;
+	background: transparent;
+	color: var(--bs-body-color);
+	transition: color 0.15s;
+
+	&:hover {
+		color: var(--bs-primary);
+	}
 }
 
 .map-style-menu {
 	position: absolute;
 	right: 0.75rem;
 	// Above the zoom buttons: the top right belongs to the point card
-	bottom: calc(0.75rem + 3 * 2.4rem + 0.5rem);
+	bottom: calc(0.75rem + 3 * 2.5rem + 0.5rem);
 	z-index: 11;
 }
 
 .map-style-button {
 	@include map-floating;
+	@include map-icon-button;
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	width: 2.4rem;
-	height: 2.4rem;
-	border-radius: 0.6rem;
+	border-radius: 8px;
 	font-size: 1.1rem;
 
-	// The list opens over the button, which would show through it
+	// The menu opens over the button, which would show through it
 	.open > & {
 		visibility: hidden;
 	}
@@ -1127,51 +1361,37 @@ $map-muted: rgba(241, 234, 210, 0.62);
 	}
 }
 
+// The navbar's dropdown, opened over the button
 .map-style-list {
-	@include map-floating;
-	position: absolute;
 	right: 0;
 	bottom: 0;
-	display: none;
-	flex-direction: column;
-	gap: 0.15rem;
-	padding: 0.4rem;
-	border: 1px solid var(--bs-primary);
-	border-radius: 0.6rem;
+	margin: 0;
 	white-space: nowrap;
 
-	.open > & {
+	.dropdown-item {
 		display: flex;
+		align-items: center;
+	}
+
+	.open > & {
+		display: block;
 	}
 
 	@media (hover: hover) {
 		.map-style-menu:hover > & {
-			display: flex;
+			display: block;
 		}
 	}
 }
 
-.map-style-option {
-	display: flex;
-	align-items: center;
-	gap: 0.6rem;
-	padding: 0.35rem 0.6rem;
-	border-radius: 0.4rem;
-	font-weight: 600;
-	cursor: pointer;
+// Marks what is on; the active items are also gold
+.map-menu-check {
+	width: 1.5rem;
+	font-size: 0.8rem;
+	visibility: hidden;
 
-	&:hover {
-		background: rgba(255, 255, 255, 0.08);
-	}
-
-	&:has(:checked) {
-		color: var(--bs-primary);
-	}
-
-	input {
-		margin: 0;
-		accent-color: var(--bs-primary);
-		cursor: pointer;
+	.active > & {
+		visibility: visible;
 	}
 }
 
@@ -1182,23 +1402,15 @@ $map-muted: rgba(241, 234, 210, 0.62);
 	bottom: 0.75rem;
 	display: flex;
 	flex-direction: column;
-	border-radius: 0.6rem;
+	border-radius: 8px;
 	overflow: hidden;
 	z-index: 10;
 
 	button {
-		width: 2.4rem;
-		height: 2.4rem;
-		border: 0;
-		background: transparent;
-		color: $map-text;
+		@include map-icon-button;
 
 		& + button {
 			border-top: 1px solid rgba(255, 255, 255, 0.08);
-		}
-
-		&:hover {
-			background: rgba(255, 255, 255, 0.08);
 		}
 	}
 }
@@ -1212,27 +1424,26 @@ $map-muted: rgba(241, 234, 210, 0.62);
 	position: absolute;
 	top: 0.75rem;
 	right: 0.75rem;
-	width: 310px;
+	width: 320px;
 	max-width: calc(100% - 1.5rem);
-	padding: 1rem;
-	border-radius: 0.75rem;
+	padding: 1rem 1.2rem 1.2rem;
+	border-radius: var(--bs-block-border-radius);
 	z-index: 10;
 }
 
 .map-card-close {
 	position: absolute;
-	top: 0.5rem;
-	right: 0.5rem;
+	top: 0.6rem;
+	right: 0.6rem;
 	width: 1.9rem;
 	height: 1.9rem;
 	border: 0;
-	border-radius: 50%;
 	background: transparent;
-	color: $map-muted;
+	color: $muted;
+	transition: color 0.15s;
 
 	&:hover {
-		background: rgba(255, 255, 255, 0.08);
-		color: $map-text;
+		color: var(--bs-primary);
 	}
 }
 
@@ -1241,18 +1452,18 @@ $map-muted: rgba(241, 234, 210, 0.62);
 	align-items: center;
 	gap: 0.75rem;
 	padding-right: 1.75rem;
-	margin-bottom: 0.65rem;
+	margin-bottom: 0.75rem;
 }
 
 .map-card-name {
-	font-size: 1.05rem;
-	font-weight: 600;
+	font-size: 1.1rem;
+	font-weight: 500;
 	line-height: 1.25;
 }
 
 .map-card-name-en {
-	font-size: 0.8125rem;
-	color: $map-muted;
+	font-size: 0.85rem;
+	color: $muted;
 }
 
 .map-card-dot {
@@ -1267,42 +1478,49 @@ $map-muted: rgba(241, 234, 210, 0.62);
 .map-card-chips {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 0.35rem;
-	margin-bottom: 0.65rem;
+	gap: 0.4rem;
+	margin-bottom: 0.75rem;
 
 	&:empty {
 		display: none;
 	}
 }
 
+// The item pages' placement badges
 .map-chip {
-	padding: 0.15rem 0.55rem;
-	border-radius: 1rem;
-	background: rgba(255, 255, 255, 0.09);
-	font-size: 0.78rem;
+	padding: 0.3rem 0.65rem;
+	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.04);
+	color: $muted;
+	font-size: 0.8rem;
 }
 
 .map-chip-pts {
-	background: rgba(255, 193, 7, 0.22);
-	color: #ffd65c;
+	background: $pts-bg;
+	color: #fff;
 }
 
 .map-card-note {
-	margin: -0.25rem 0 0.65rem;
-	font-size: 0.8125rem;
-	color: $map-muted;
+	margin: -0.25rem 0 0.75rem;
+	font-size: 0.85rem;
+	color: $muted;
 }
 
+// The item pages' info card rows
 .map-card-details {
 	display: grid;
 	grid-template-columns: auto 1fr;
-	gap: 0.2rem 0.75rem;
-	margin-bottom: 0.75rem;
-	font-size: 0.85rem;
+	gap: 0.25rem 0.75rem;
+	padding-top: 0.75rem;
+	margin-bottom: 1rem;
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+	font-size: 0.9rem;
 
 	dt {
-		font-weight: 400;
-		color: $map-muted;
+		font-weight: 500;
+		font-size: 13px;
+		line-height: 1.5rem;
+		color: $muted;
 	}
 
 	dd {
@@ -1317,16 +1535,22 @@ $map-muted: rgba(241, 234, 210, 0.62);
 .map-card-action {
 	display: inline-flex;
 	align-items: center;
-	gap: 0.45rem;
-	padding: 0.35rem 0.8rem;
-	border: 1px solid rgba(255, 255, 255, 0.18);
-	border-radius: 2rem;
-	background: transparent;
-	color: $map-text;
+	gap: 0.5rem;
+}
+
+.map-card-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+.map-card-alert {
+	margin-bottom: 0.75rem;
 	font-size: 0.85rem;
 
-	&:hover {
-		background: rgba(255, 255, 255, 0.08);
+	.btn {
+		display: block;
+		margin-top: 0.5rem;
 	}
 }
 
@@ -1356,16 +1580,16 @@ $map-muted: rgba(241, 234, 210, 0.62);
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
-		padding: 0.55rem 1.1rem;
-		border-radius: 2rem;
-		font-weight: 600;
+		padding: 0.6rem 1.2rem;
+		border-radius: 8px;
+		font-weight: 500;
 		z-index: 30;
 	}
 
 	// Under the one zoom button left at the top; the bottom belongs to the card and the panel button
 	.map-style-menu {
 		bottom: auto;
-		top: calc(0.75rem + 2.4rem + 0.5rem);
+		top: calc(0.75rem + 2.5rem + 0.5rem);
 	}
 
 	.map-style-list {
@@ -1388,12 +1612,12 @@ $map-muted: rgba(241, 234, 210, 0.62);
 
 	// Room for the floating panel button
 	.map-panel-scroll {
-		padding-bottom: 4rem;
+		padding-bottom: 4.5rem;
 	}
 
 	.map-card {
 		top: auto;
-		bottom: 4rem;
+		bottom: 4.25rem;
 		left: 0.75rem;
 		right: 0.75rem;
 		width: auto;
