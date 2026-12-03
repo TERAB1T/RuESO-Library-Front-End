@@ -22,6 +22,10 @@ const MAP_STYLE_TITLES: Record<F76MapStyle, string> = { paper: 'Обычная �
 // Search results shown before "show all"
 const ITEM_RESULTS_SHORT = 8;
 const ITEM_RESULTS_MAX = 100;
+// The map texture's size, in the pixels points are given in
+const MAP_SIZE = 4096;
+// White, like the first find: the coordinate point opens selected, under the pin, so the two aren't confused
+const COORDINATE_COLOR = POINT_COLORS.indexOf('#ffffff');
 
 const route = useRoute();
 const router = useRouter();
@@ -95,16 +99,38 @@ const regionLabels = computed(() => (mapData.value?.markers ?? []).filter(m => m
 const regions = computed(() => mapData.value?.regions ?? []);
 const regionNames = computed(() => new Map(regions.value.map(r => [r.formId, r.nameRu])));
 
-const regionCounts = computed(() => {
-	const counts = new Map<string, number>();
-	for (const m of locations.value)
-		if (m.regionFormId) counts.set(m.regionFormId, (counts.get(m.regionFormId) ?? 0) + 1);
-	return counts;
-});
-
 const mapMarkers = computed(() => regionId.value
 	? locations.value.filter(m => m.regionFormId === regionId.value)
 	: locations.value);
+
+// World coordinates typed into the search (as in the card or a datamine): "x, y", "x y z", "X: … Y: …"
+const COORDINATE_POINT_ID = 'xy';
+const coordinatePoint = ref<{ x: number; y: number } | null>(null);
+const parseCoordinates = (text: string) => {
+	if (!/^[\sxyz:=,;.\d-]+$/i.test(text)) return null;
+	const numbers = text.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+	return numbers.length === 2 || numbers.length === 3 ? { x: numbers[0]!, y: numbers[1]! } : null;
+};
+// World to map pixels: a least-squares line per axis through the location markers (the game's mapping is linear)
+const worldToMap = computed(() => {
+	const fit = (pairs: [number, number][]) => {
+		const n = pairs.length;
+		const sx = pairs.reduce((s, [a]) => s + a, 0), sy = pairs.reduce((s, [, b]) => s + b, 0);
+		const sxx = pairs.reduce((s, [a]) => s + a * a, 0), sxy = pairs.reduce((s, [a, b]) => s + a * b, 0);
+		const k = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+		return (v: number) => k * v + (sy - k * sx) / n;
+	};
+	if (locations.value.length < 2) return null;
+	const toX = fit(locations.value.map(m => [m.x, m.mapX]));
+	const toY = fit(locations.value.map(m => [m.y, m.mapY]));
+	return (p: { x: number; y: number }) => ({ mapX: toX(p.x), mapY: toY(p.y) });
+});
+const typedCoordinates = computed(() => {
+	const c = parseCoordinates(search.value.trim());
+	if (!c || !worldToMap.value) return null;
+	const { mapX, mapY } = worldToMap.value(c);
+	return { ...c, onMap: mapX >= 0 && mapX <= MAP_SIZE && mapY >= 0 && mapY <= MAP_SIZE };
+});
 
 const listMarkers = computed(() => {
 	const q = query.value;
@@ -290,7 +316,26 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 	}));
 }));
 
-const points = computed(() => [...layerPoints.value, ...findPoints.value]);
+const coordinatePoints = computed((): F76MapPoint[] => {
+	if (!coordinatePoint.value || !worldToMap.value) return [];
+	return [{
+		id: COORDINATE_POINT_ID,
+		name: 'Точка по координатам',
+		group: null,
+		placeNameRu: null,
+		inside: false,
+		count: 1,
+		regionFormId: null,
+		...worldToMap.value(coordinatePoint.value),
+		isPts: false,
+		formId: null,
+		colorIndex: COORDINATE_COLOR,
+		layerId: null,
+		collected: false,
+	}];
+});
+
+const points = computed(() => [...layerPoints.value, ...findPoints.value, ...coordinatePoints.value]);
 
 const selected = computed(() => locations.value.find(m => m.formId === selectedId.value) ?? null);
 const selectedPoint = computed(() => selected.value ? null : points.value.find(o => o.id === selectedId.value) ?? null);
@@ -309,6 +354,7 @@ const updateQuery = () => {
 	set('region', regionId.value);
 	set('layers', activeLayers.value.length ? activeLayers.value.join(',') : null);
 	set('find', activeFinds.value.length ? activeFinds.value.join(',') : null);
+	set('xy', coordinatePoint.value ? `${coordinatePoint.value.x},${coordinatePoint.value.y}` : null);
 	set('style', mapStyle.value === 'paper' ? null : mapStyle.value);
 	set('icons', showIcons.value ? null : '0');
 	set('labels', showLabels.value ? null : '0');
@@ -323,6 +369,17 @@ const selectMarker = (formId: string | null, fly = false) => {
 		isPanelOpen.value = false;
 	}
 	updateQuery();
+};
+
+const showCoordinates = (c: { x: number; y: number }) => {
+	coordinatePoint.value = { x: c.x, y: c.y };
+	selectMarker(COORDINATE_POINT_ID, true);
+};
+
+// Closing its card takes the coordinate point off the map: it is there only to be looked at
+const closeCard = () => {
+	if (selectedId.value === COORDINATE_POINT_ID) coordinatePoint.value = null;
+	selectMarker(null);
 };
 
 const setRegion = (formId: string | null) => {
@@ -373,8 +430,12 @@ const toggleLabels = () => {
 	updateQuery();
 };
 
-// Enter takes the first result: a resource, then an item, then a location
+// Enter takes the typed coordinates, else the first result: a resource, then an item, then a location
 const onSearchEnter = () => {
+	if (typedCoordinates.value?.onMap) {
+		showCoordinates(typedCoordinates.value);
+		return;
+	}
 	const component = componentResults.value[0];
 	const item = itemResults.value[0];
 	const first = listMarkers.value[0];
@@ -420,7 +481,8 @@ onMounted(() => {
 	loadCollected();
 	mobileQuery!.addEventListener('change', onMobileChange);
 	document.addEventListener('pointerdown', onDocumentPointerDown);
-	const { m, region, style, layers: layerParam, find, icons, labels } = route.query;
+	const { m, region, style, layers: layerParam, find, xy, icons, labels } = route.query;
+	if (typeof xy === 'string') coordinatePoint.value = parseCoordinates(xy);
 	if (style === 'military') mapStyle.value = style;
 	if (icons === '0') showIcons.value = false;
 	if (labels === '0') showLabels.value = false;
@@ -501,7 +563,7 @@ useHead(headInput);
 
 			<div class="map-search">
 				<Icon :icon="faMagnifyingGlass" class="map-search-icon" />
-				<input :value="search" type="search" class="form-control" placeholder="Локация, предмет или ресурс" aria-label="Поиск локаций и предметов" @input="search = ($event.target as HTMLInputElement).value" @keydown.enter.prevent="onSearchEnter">
+				<input :value="search" type="search" class="form-control" placeholder="Локация, предмет, ресурс или координаты" aria-label="Поиск локаций, предметов и координат" @input="search = ($event.target as HTMLInputElement).value" @keydown.enter.prevent="onSearchEnter">
 				<button v-if="search" type="button" class="map-search-clear" aria-label="Очистить поиск" @click="search = ''">
 					<Icon :icon="faXmark" />
 				</button>
@@ -521,7 +583,30 @@ useHead(headInput);
 			</ul>
 
 			<div class="map-panel-scroll">
+				<!-- Both tabs: the region filters locations and layer points alike -->
+				<template v-if="!query">
+					<label class="visually-hidden" for="map-region">Регион</label>
+					<select id="map-region" class="form-select map-region" :value="regionId ?? ''" @change="setRegion(($event.target as HTMLSelectElement).value || null)">
+						<option value="">Вся Аппалачия</option>
+						<option v-for="r in regions" :key="r.formId" :value="r.formId">{{ r.nameRu }}</option>
+					</select>
+				</template>
 				<template v-if="query">
+					<section v-if="typedCoordinates" class="map-group">
+						<h2 class="map-group-title">Координаты</h2>
+						<ul class="map-list">
+							<li>
+								<button type="button" class="map-list-item" :disabled="!typedCoordinates.onMap" @click="showCoordinates(typedCoordinates)">
+									<span class="map-mark" :style="{ background: POINT_COLORS[COORDINATE_COLOR] }"></span>
+									<span class="map-list-name">
+										{{ typedCoordinates.onMap ? 'Показать точку' : 'Точка за краем карты' }}
+										<span class="map-list-sub">{{ coordinates(typedCoordinates) }}</span>
+									</span>
+								</button>
+							</li>
+						</ul>
+					</section>
+
 					<section class="map-group">
 						<h2 class="map-group-title">
 							Предметы
@@ -678,13 +763,6 @@ useHead(headInput);
 						Локации
 						<span class="map-group-count">{{ listMarkers.length }}</span>
 					</h2>
-					<template v-else>
-						<label class="visually-hidden" for="map-region">Регион</label>
-						<select id="map-region" class="form-select map-region" :value="regionId ?? ''" @change="setRegion(($event.target as HTMLSelectElement).value || null)">
-							<option value="">Вся Аппалачия ({{ locations.length }})</option>
-							<option v-for="r in regions" :key="r.formId" :value="r.formId">{{ r.nameRu }} ({{ regionCounts.get(r.formId) ?? 0 }})</option>
-						</select>
-					</template>
 
 					<div v-if="isMapPending" class="skeleton placeholder-glow">
 						<span class="visually-hidden" role="status">Загрузка…</span>
@@ -768,7 +846,7 @@ useHead(headInput);
 			</button>
 
 			<div v-if="selected || selectedPoint" class="map-card">
-				<button type="button" class="map-card-close" aria-label="Закрыть" @click="selectMarker(null)">
+				<button type="button" class="map-card-close" aria-label="Закрыть" @click="closeCard">
 					<Icon :icon="faXmark" />
 				</button>
 
@@ -813,6 +891,11 @@ useHead(headInput);
 					</div>
 
 					<p v-if="selectedPoint.inside" class="map-card-note">Точка стоит у входа в помещение.</p>
+
+					<dl v-if="selectedPoint.id === COORDINATE_POINT_ID && coordinatePoint" class="map-card-details">
+						<dt>Координаты</dt>
+						<dd>{{ coordinates(coordinatePoint) }}</dd>
+					</dl>
 
 					<dl v-if="selectedPoint.formId" class="map-card-details">
 						<dt>Form ID</dt>
@@ -1193,7 +1276,12 @@ $pts-bg: #a2295f;
 }
 
 .map-region {
-	margin-bottom: 0.75rem;
+	margin-top: 1.25rem;
+
+	// The location list right under it, as it was inside its group
+	& + .map-group {
+		margin-top: 0.75rem;
+	}
 }
 
 .map-list {
@@ -1341,8 +1429,9 @@ $pts-bg: #a2295f;
 }
 
 .map-style-button {
-	@include map-floating;
 	@include map-icon-button;
+	// After the icon button's transparent background
+	@include map-floating;
 	display: flex;
 	align-items: center;
 	justify-content: center;
