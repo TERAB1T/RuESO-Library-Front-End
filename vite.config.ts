@@ -13,6 +13,11 @@ export default defineConfig({
 	],
 	server: {
 		port: 3000,
+		// public/img and public/video link to Fallout Suite's output folders; a watch holds them open on Windows,
+		// and the parser then can't swap a folder in place (Access denied).
+		watch: {
+			ignored: ['**/public/img/**', '**/public/video/**'],
+		},
 		proxy: {
 			'/api': {
 				target: 'http://localhost:8000',

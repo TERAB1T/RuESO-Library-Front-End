@@ -1255,7 +1255,9 @@ $pts-bg: #a2295f;
 	text-align: left;
 	transition: color 0.15s, background-color 0.15s;
 
+	// Takes the icon's 0.9rem, so names line up across rows with an icon and rows with a mark
 	.map-mark {
+		margin: 0 0.1rem;
 		opacity: 0.45;
 	}
 
