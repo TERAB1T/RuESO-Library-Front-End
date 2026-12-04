@@ -307,8 +307,7 @@ const layerZones = computed((): F76MapZone[] => activeLayers.value
 	})));
 
 // Water of the found fish and the picked marker's location, over the layers
-const zones = computed((): F76MapZone[] => [
-	...layerZones.value,
+const overlayZones = computed((): F76MapZone[] => [
 	...activeFinds.value.flatMap((_, i) => {
 		const data = findFishData(i);
 		const color = fishZoneColor(fishPosition(i));
@@ -1038,7 +1037,8 @@ useHead(headInput);
 				ref="canvas"
 				:markers="mapMarkers"
 				:objects="points"
-				:zones="zones"
+				:zones="layerZones"
+				:overlay-zones="overlayZones"
 				:region-labels="regionLabels"
 				:map-style="mapStyle"
 				:selected-id="selectedId"

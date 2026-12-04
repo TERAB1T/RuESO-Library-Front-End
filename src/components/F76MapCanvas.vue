@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
 import 'ol/ol.css';
 
 import type OlMap from 'ol/Map';
@@ -15,7 +15,9 @@ import type { F76MapPoint, F76MapStyle, F76MapZone } from '@/f76Map';
 const props = defineProps<{
 	markers: F76MapMarker[];
 	objects: F76MapPoint[];
+	// Area layers, and the areas over them (found fish, the picked location): apart, so a pick doesn't redraw the layers
 	zones: F76MapZone[];
+	overlayZones: F76MapZone[];
 	regionLabels: F76MapMarker[];
 	mapStyle: F76MapStyle;
 	selectedId: string | null;
@@ -80,6 +82,7 @@ const tileLayers = new Map<F76MapStyle, TileLayerType>();
 let markerLayer: WebGLVectorLayer | null = null;
 let objectLayer: WebGLVectorLayer | null = null;
 let zoneLayer: WebGLVectorLayer | null = null;
+let overlayZoneLayer: WebGLVectorLayer | null = null;
 let zoneLabelLayer: VectorLayer | null = null;
 let labelLayer: VectorLayer | null = null;
 let OverlayClass: typeof import('ol/Overlay').default | null = null;
@@ -148,19 +151,30 @@ const setLayerObjects = (objects: F76MapPoint[]) => {
 	}));
 };
 
-const setZones = (zones: F76MapZone[]) => {
-	const source = zoneLayer?.getSource();
+// Any change to a WebGL source rebuilds all its buffers: thousands of C.A.M.P. and water areas took ~200 ms
+const sameZones = (a: F76MapZone[], b: F76MapZone[]) => a.length === b.length
+	&& a.every((z, i) => z.rings === b[i]!.rings && z.color === b[i]!.color && z.tooltip === b[i]!.tooltip && z.label === b[i]!.label);
+
+const setAreas = (layer: WebGLVectorLayer | null, zones: F76MapZone[]) => {
+	const source = layer?.getSource();
 	if (!source) return;
 	source.clear(true);
 	source.addFeatures(zones.map((z, order) => {
-		const rings = z.rings.map(flat => {
-			const ring: number[][] = [];
-			for (let i = 0; i < flat.length; i += 2) ring.push([flat[i]!, MAP_SIZE - flat[i + 1]!]);
-			ring.push(ring[0]!);
-			return ring;
-		});
-		return new FeatureClass!({ geometry: new PolygonClass!(rings), color: z.color, tooltip: z.tooltip, order });
+		// Raw arrays: through the query data's reactive proxies every coordinate read cost about as much as all of OpenLayers' work
+		const flat: number[] = [];
+		const ends: number[] = [];
+		for (const ring of toRaw(z.rings)) {
+			const raw = toRaw(ring);
+			for (let i = 0; i < raw.length; i += 2) flat.push(raw[i]!, MAP_SIZE - raw[i + 1]!);
+			flat.push(raw[0]!, MAP_SIZE - raw[1]!);
+			ends.push(flat.length);
+		}
+		return new FeatureClass!({ geometry: new PolygonClass!(flat, 'XY', ends), color: z.color, tooltip: z.tooltip, order });
 	}));
+};
+
+const setZones = (zones: F76MapZone[]) => {
+	setAreas(zoneLayer, zones);
 	const labels = zoneLabelLayer?.getSource();
 	if (!labels) return;
 	labels.clear(true);
@@ -284,15 +298,13 @@ onMounted(async () => {
 	});
 
 	// Areas (regions, water, C.A.M.P. zones) lie under the markers, in the order given
-	zoneLayer = new WebGLVectorLayerClass({
-		source: new VectorSource(),
-		style: {
-			'fill-color': ['match', ['get', 'color'], ...ZONE_COLORS.flatMap(([fill], i) => [i, fill]), 'rgba(0, 0, 0, 0)'],
-			'stroke-color': ['match', ['get', 'color'], ...ZONE_COLORS.flatMap(([, stroke], i) => [i, stroke]), 'rgba(0, 0, 0, 0)'],
-			'stroke-width': 1.25,
-		},
-		zIndex: 1,
-	});
+	const zoneStyle = {
+		'fill-color': ['match', ['get', 'color'], ...ZONE_COLORS.flatMap(([fill], i) => [i, fill]), 'rgba(0, 0, 0, 0)'],
+		'stroke-color': ['match', ['get', 'color'], ...ZONE_COLORS.flatMap(([, stroke], i) => [i, stroke]), 'rgba(0, 0, 0, 0)'],
+		'stroke-width': 1.25,
+	};
+	zoneLayer = new WebGLVectorLayerClass({ source: new VectorSource(), style: zoneStyle, zIndex: 1 });
+	overlayZoneLayer = new WebGLVectorLayerClass({ source: new VectorSource(), style: zoneStyle, zIndex: 1 });
 
 	// The selected marker is drawn again on top, bigger and with a ring; a selected point gets just the ring.
 	// A highlighted one (hovered in the list) gets a lighter ring.
@@ -359,7 +371,7 @@ onMounted(async () => {
 		target: container.value,
 		// Zoom buttons are the page's own (see zoomBy/resetView)
 		controls: [],
-		layers: [...tileLayers.values(), zoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, zoneLabelLayer, selectedLayer, labelLayer],
+		layers: [...tileLayers.values(), zoneLayer, overlayZoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, zoneLabelLayer, selectedLayer, labelLayer],
 		view: new View({
 			projection,
 			center: [MAP_SIZE / 2, MAP_SIZE / 2],
@@ -423,6 +435,7 @@ onMounted(async () => {
 	olMap.getView().on('change:resolution', updateRegions);
 	setLayerObjects(props.objects);
 	setZones(props.zones);
+	setAreas(overlayZoneLayer, props.overlayZones);
 	// OpenLayers creates its own atlas image on the layer's first render and does not redraw when it loads: icons first
 	// shown later (after a hard reload, fetched again) stayed black squares. So the layer renders once at start, unseen.
 	if (markerLayer && !props.showIcons) {
@@ -452,15 +465,19 @@ onMounted(async () => {
 		const labelShown = props.showLabels && olMap.getView().getResolution()! <= LABEL_MAX_RESOLUTION;
 		if (marker) tooltip.value = labelShown ? null : { text: marker.nameRu, x, y };
 		else if (object) tooltip.value = { text: object.placeNameRu ? `${object.name} — ${object.placeNameRu}` : object.name, x, y };
-		else if (props.zones.length) {
+		else if (props.zones.length || props.overlayZones.length) {
 			// The topmost area with something to say. Not forEachFeatureAtPixel: WebGL hit detection gives only the
 			// topmost area, and one without a tooltip (allowed C.A.M.P. zone, location outline) would hide the rest
-			let text: string | undefined;
-			let top = -1;
-			for (const f of zoneLayer!.getSource()!.getFeaturesAtCoordinate(event.coordinate)) {
-				const order = f.get('order') as number;
-				if (f.get('tooltip') && order > top) [top, text] = [order, f.get('tooltip') as string];
-			}
+			const topmost = (layer: WebGLVectorLayer) => {
+				let text: string | undefined;
+				let top = -1;
+				for (const f of layer.getSource()!.getFeaturesAtCoordinate(event.coordinate)) {
+					const order = f.get('order') as number;
+					if (f.get('tooltip') && order > top) [top, text] = [order, f.get('tooltip') as string];
+				}
+				return text;
+			};
+			const text = topmost(overlayZoneLayer!) ?? topmost(zoneLayer!);
 			tooltip.value = text ? { text, x, y } : null;
 		}
 		else tooltip.value = null;
@@ -518,7 +535,12 @@ watch(() => props.objects, objects => {
 	updateSelected();
 });
 
-watch(() => props.zones, setZones);
+watch(() => props.zones, (zones, previous) => {
+	if (!sameZones(zones, previous)) setZones(zones);
+});
+watch(() => props.overlayZones, (zones, previous) => {
+	if (!sameZones(zones, previous)) setAreas(overlayZoneLayer, zones);
+});
 
 watch(() => props.regionLabels, setRegionLabels);
 
