@@ -4,9 +4,9 @@ import { useRoute, useRouter } from 'vue-router';
 import { useHead } from '@unhead/vue';
 import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont, faLayerGroup, faLink, faMagnifyingGlass, faMinus, faPlus, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapMarkerArea, useFetchMapUpdated } from '@/composables/useApi';
-import { formatDateTime } from '@/utils';
+import { formatDateTime, pluralizeRu } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishMonth, fishName, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, SPAWN_CHANCE_DEFAULT, fishMonth, fishName, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -374,6 +374,13 @@ const fishNameById = (i: number, id: string) => {
 	const fish = findFishData(i)?.fish ?? catalog.value?.fish.find(f => f.formId === id);
 	return fish ? fishName(fish) : '…';
 };
+// Creature spawn points: only those with at least the chosen chance (percent)
+// Points are refiltered on release (change), not on every step of a drag: each refilter rebuilds every find's points
+const spawnChanceMin = ref(SPAWN_CHANCE_DEFAULT);
+const spawnChanceShown = ref(SPAWN_CHANCE_DEFAULT);
+// Rounded like the tooltip shows it: a 44.9% point stays at "from 45%"
+const isPointShown = (p: F76MapItemPoints['points'][number]) => p[7] == null || Math.round(p[7] * 100) >= spawnChanceMin.value;
+const hasCreatureFind = computed(() => activeFinds.value.some((_, i) => findPointsData(i)?.points.some(p => p.length > 7)));
 // What the panel shows for a find: its name and how many points it has on the map (a fish has water, not points)
 const finds = computed(() => activeFinds.value.map((key, i) => {
 	const data: F76MapItemPoints | null = findPointsData(i);
@@ -385,7 +392,7 @@ const finds = computed(() => activeFinds.value.map((key, i) => {
 		: isFish
 			? fishNameById(i, id)
 			: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
-	const count = data ? data.points.reduce((sum, p) => sum + p[4], 0) : null;
+	const count = data ? data.points.filter(isPointShown).reduce((sum, p) => sum + p[4], 0) : null;
 	const color = isFish ? FISH_COLORS[fishPosition(i) % FISH_COLORS.length]! : POINT_COLORS[itemColorIndex(i)]!;
 	return { key, name, isComponent, isFish, count, color };
 }));
@@ -451,7 +458,7 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 	if (!data) return [];
 	const group = key.startsWith('c-') ? componentName(key.slice(2)) : null;
 	const colorIndex = itemColorIndex(i);
-	return data.points.map(([mapX, mapY, item, place, count, inside, isPts], j) => ({
+	return data.points.flatMap(([mapX, mapY, item, place, count, inside, isPts, chance], j): F76MapPoint[] => !isPointShown(data.points[j]!) ? [] : [{
 		id: `${key}-${j}`,
 		name: data.items[item]?.nameRu ?? '',
 		group,
@@ -467,7 +474,8 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 		colorIndex,
 		layerId: null,
 		collected: false,
-	}));
+		chance,
+	}]);
 }));
 
 const coordinatePoints = computed((): F76MapPoint[] => {
@@ -824,7 +832,7 @@ useHead(headInput);
 									<span class="map-mark" :class="{ off: !findColor(`i-${item.id}`) }" :style="{ background: findColor(`i-${item.id}`) ?? undefined }"></span>
 									<span class="map-list-name">
 										{{ item.nameRu }}
-										<span class="map-list-sub">{{ ITEM_CATEGORY_NAMES[item.category] ?? item.category }}, {{ item.count }} шт. на карте</span>
+										<span class="map-list-sub">{{ ITEM_CATEGORY_NAMES[item.category] ?? item.category }}, {{ item.category === 'creature' ? `${item.count} ${pluralizeRu(item.count, ['точка', 'точки', 'точек'])} появления` : `${item.count} шт. на карте` }}</span>
 									</span>
 									<span v-if="item.isPts" class="map-pts">PTS</span>
 								</button>
@@ -934,6 +942,13 @@ useHead(headInput);
 								<span class="map-toggle-name">{{ f.name }}</span>
 								<span class="map-toggle-count">{{ f.count ?? '' }}</span>
 							</button>
+						</div>
+						<div v-if="hasCreatureFind" class="map-chance">
+							<label for="map-spawn-chance" class="map-chance-head">
+								<span>Шанс появления существ</span>
+								<span class="map-chance-value">{{ !spawnChanceShown ? 'любой' : spawnChanceShown === 100 ? '100%' : `от ${spawnChanceShown}%` }}</span>
+							</label>
+							<input id="map-spawn-chance" :value="spawnChanceShown" type="range" @input="spawnChanceShown = +($event.target as HTMLInputElement).value" @change="spawnChanceMin = spawnChanceShown" class="form-range" min="0" max="100" step="5">
 						</div>
 					</section>
 
@@ -1499,6 +1514,43 @@ $pts-bg: #a2295f;
 
 	.map-list-item & {
 		margin: 0 0.4rem;
+	}
+}
+
+.map-chance-head {
+	display: flex;
+	justify-content: space-between;
+	gap: 0.5rem;
+	font-size: 0.9rem;
+}
+
+.map-chance-value {
+	font-variant-numeric: tabular-nums;
+	color: var(--bs-link-color);
+}
+
+.map-chance {
+	margin-top: 0.75rem;
+
+	// The site's accent instead of Bootstrap's default blue
+	.form-range {
+		--map-range-accent: var(--bs-link-color);
+
+		&::-webkit-slider-thumb {
+			background: var(--map-range-accent);
+		}
+
+		&::-moz-range-thumb {
+			background: var(--map-range-accent);
+		}
+
+		&:focus::-webkit-slider-thumb {
+			box-shadow: 0 0 0 1px #212529, 0 0 0 0.25rem rgba(var(--bs-link-color-rgb), 0.25);
+		}
+
+		&:focus::-moz-range-thumb {
+			box-shadow: 0 0 0 1px #212529, 0 0 0 0.25rem rgba(var(--bs-link-color-rgb), 0.25);
+		}
 	}
 }
 

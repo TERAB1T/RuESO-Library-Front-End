@@ -21,6 +21,8 @@ export interface F76MapPoint {
 	// Object layers only: the player can mark the point collected
 	layerId: string | null;
 	collected: boolean;
+	// Creatures: the chance this species appears at the spawn point, 0–1
+	chance?: number;
 }
 
 // An area drawn over the map; color indexes ZONE_COLORS
@@ -37,7 +39,8 @@ export interface F76MapZone {
 // the rest go to found items and resources in turn.
 // Found fish in turn: nuclear green first
 export const FISH_COLORS = ['#39ff14', '#ff3df5', '#ffe600', '#ff7a00', '#ffffff'];
-const FIND_COLORS = ['#ffffff', '#d9ff3d', '#a0703c', '#9aa0a6', '#8e1b3a', '#1fbf75'];
+// Acid colors: white, brown, grey and dark red got lost among the map's icons and terrain
+const FIND_COLORS = ['#ccff00', '#ff2bd6', '#00f0ff', '#7c4dff', '#39ff14', '#ffffff'];
 export const POINT_COLORS = [
 	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2', '#3fe0b0',
 	...FIND_COLORS,
@@ -174,4 +177,10 @@ export const ITEM_CATEGORY_NAMES: Record<string, string> = {
 	key: 'Ключи',
 	flora: 'Растения',
 	ore: 'Рудная жила',
+	creature: 'Существо',
 };
+
+// Creature spawn points below this chance, in percent, are hidden by default: most critters are a few percent everywhere
+export const SPAWN_CHANCE_DEFAULT = 25;
+
+export const formatChance = (chance: number) => chance < 0.01 ? '<1%' : `${Math.round(chance * 100)}%`;

@@ -9,7 +9,7 @@ import type VectorLayer from 'ol/layer/Vector';
 import type WebGLVectorLayer from 'ol/layer/WebGLVector';
 import type { StyleLike } from 'ol/style/Style';
 import type { F76MapMarker } from '@/types';
-import { POINT_COLORS, ZONE_COLORS } from '@/f76Map';
+import { POINT_COLORS, ZONE_COLORS, formatChance } from '@/f76Map';
 import type { F76MapPoint, F76MapStyle, F76MapZone } from '@/f76Map';
 
 const props = defineProps<{
@@ -68,6 +68,7 @@ interface IconAtlas {
 
 const container = ref<HTMLDivElement>();
 const tooltip = ref<{ text: string; x: number; y: number } | null>(null);
+const pointName = (point: F76MapPoint) => point.chance == null ? point.name : `${point.name}, шанс ${formatChance(point.chance)}`;
 // Region names show on the zoomed-out map only, like location names show zoomed in
 const showRegions = ref(true);
 // Region names keep their size relative to the map, as in game (full size at resolution 3.5),
@@ -464,7 +465,7 @@ onMounted(async () => {
 		// The name where the label layer is off or zoomed out past; a label hidden by declutter still gets no tooltip
 		const labelShown = props.showLabels && olMap.getView().getResolution()! <= LABEL_MAX_RESOLUTION;
 		if (marker) tooltip.value = labelShown ? null : { text: marker.nameRu, x, y };
-		else if (object) tooltip.value = { text: object.placeNameRu ? `${object.name} — ${object.placeNameRu}` : object.name, x, y };
+		else if (object) tooltip.value = { text: object.placeNameRu ? `${pointName(object)} — ${object.placeNameRu}` : pointName(object), x, y };
 		else if (props.zones.length || props.overlayZones.length) {
 			// The topmost area with something to say. Not forEachFeatureAtPixel: WebGL hit detection gives only the
 			// topmost area, and one without a tooltip (allowed C.A.M.P. zone, location outline) would hide the rest
