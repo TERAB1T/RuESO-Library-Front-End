@@ -152,14 +152,14 @@ const setZones = (zones: F76MapZone[]) => {
 	const source = zoneLayer?.getSource();
 	if (!source) return;
 	source.clear(true);
-	source.addFeatures(zones.map(z => {
+	source.addFeatures(zones.map((z, order) => {
 		const rings = z.rings.map(flat => {
 			const ring: number[][] = [];
 			for (let i = 0; i < flat.length; i += 2) ring.push([flat[i]!, MAP_SIZE - flat[i + 1]!]);
 			ring.push(ring[0]!);
 			return ring;
 		});
-		return new FeatureClass!({ geometry: new PolygonClass!(rings), color: z.color, tooltip: z.tooltip });
+		return new FeatureClass!({ geometry: new PolygonClass!(rings), color: z.color, tooltip: z.tooltip, order });
 	}));
 	const labels = zoneLabelLayer?.getSource();
 	if (!labels) return;
@@ -319,7 +319,7 @@ onMounted(async () => {
 	const labelStyle: StyleLike = (feature) => {
 		const marker = feature.get('marker') as F76MapMarker;
 		const selected = marker.formId === props.selectedId;
-		const key = `${marker.formId}|${selected}`;
+		const key = `${marker.formId}|${selected}|${marker.nameRu}`;
 		let style = labelStyles.get(key);
 		if (!style) {
 			style = new Style({
@@ -429,7 +429,6 @@ onMounted(async () => {
 
 	// Points lie on top of markers, so they win a hit
 	const hitOptions = { layerFilter: (layer: unknown) => layer === markerLayer || layer === objectLayer };
-	const zoneHitOptions = { layerFilter: (layer: unknown) => layer === zoneLayer };
 
 	olMap.on('pointermove', event => {
 		if (event.dragging) {
@@ -445,9 +444,14 @@ onMounted(async () => {
 		if (marker) tooltip.value = olMap.getView().getResolution()! > LABEL_MAX_RESOLUTION ? { text: marker.nameRu, x, y } : null;
 		else if (object) tooltip.value = { text: object.placeNameRu ? `${object.name} — ${object.placeNameRu}` : object.name, x, y };
 		else if (props.zones.length) {
-			// The topmost area with something to say: they are drawn in order, so the last hit
+			// The topmost area with something to say. Not forEachFeatureAtPixel: WebGL hit detection gives only the
+			// topmost area, and one without a tooltip (allowed C.A.M.P. zone, location outline) would hide the rest
 			let text: string | undefined;
-			olMap.forEachFeatureAtPixel(event.pixel, f => { text = f.get('tooltip') ?? text; }, zoneHitOptions);
+			let top = -1;
+			for (const f of zoneLayer!.getSource()!.getFeaturesAtCoordinate(event.coordinate)) {
+				const order = f.get('order') as number;
+				if (f.get('tooltip') && order > top) [top, text] = [order, f.get('tooltip') as string];
+			}
 			tooltip.value = text ? { text, x, y } : null;
 		}
 		else tooltip.value = null;
@@ -472,6 +476,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
 	disposed = true;
 	map?.setTarget(undefined);
+	// Map.dispose leaves its layers alone: each WebGL layer holds a context and GPU buffers until disposed
+	for (const layer of map?.getAllLayers() ?? []) layer.dispose();
 	map?.dispose();
 	map = null;
 	loadedTiles.length = 0;
@@ -504,6 +510,8 @@ watch(() => props.objects, objects => {
 });
 
 watch(() => props.zones, setZones);
+
+watch(() => props.regionLabels, setRegionLabels);
 
 watch(() => [props.selectedId, props.highlightId], updateSelected);
 

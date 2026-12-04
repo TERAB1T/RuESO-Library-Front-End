@@ -796,10 +796,12 @@ export interface F76MapObject {
 	isPts: boolean;
 }
 
-// An area of a zone layer: the outer ring and its holes, each in map pixels: x0, y0, x1, y1, … Areas never overlap.
+// An area: the outer ring and its holes, each in map pixels: x0, y0, x1, y1, …
+// Areas of one zone layer never overlap; those of a fish or of a location area (not layers) may.
 export interface F76MapZoneData {
 	// C.A.M.P. zones: 'allowed' — a C.A.M.P. can stand here, 'blocked' — a no-build zone, 'near' — around one, where
-	// the C.A.M.P.'s own radius would reach into it
+	// the C.A.M.P.'s own radius would reach into it. Regions and fishing: the region's form ID; a fish: its water
+	// piece ('w<n>'); a location area: the marker's form ID
 	kind: string;
 	rings: number[][];
 }

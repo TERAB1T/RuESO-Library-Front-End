@@ -6,7 +6,7 @@ import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapMarkerArea, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED,ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -44,9 +44,16 @@ const regionId = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const highlightId = ref<string | null>(null);
 const activeLayers = ref<string[]>([]);
-// Items, resources and fish on the map: 'i-<item id>', 'c-<component id>', 'f-<fish id>'; each has its own color, so there are as many as colors
+// Items, resources and fish on the map: 'i-<item id>', 'c-<component id>', 'f-<fish id>'; each has its own color, so there are
+// as many as colors, and fish (colored apart) as many as fish colors
 const activeFinds = ref<string[]>([]);
 const MAX_FINDS = FIND_COLOR_COUNT;
+// Past either limit the oldest find (or fish) goes
+const capFinds = (keys: string[]) => {
+	const fish = keys.filter(key => key.startsWith('f-'));
+	const dropped = new Set(fish.slice(0, Math.max(0, fish.length - FISH_COLORS.length)));
+	return keys.filter(key => !dropped.has(key)).slice(-MAX_FINDS);
+};
 const showIcons = ref(true);
 const showLabels = ref(true);
 const search = ref('');
@@ -106,10 +113,13 @@ const mapMarkers = computed(() => regionId.value
 // World coordinates typed into the search (as in the card or a datamine): "x, y", "x y z", "X: … Y: …"
 const COORDINATE_POINT_ID = 'xy';
 const coordinatePoint = ref<{ x: number; y: number } | null>(null);
+// Numbers need a separator between them (comma, semicolon, space or an axis name): "45-70" is an item's name, not a point
+const COORDINATE_NUMBER = String.raw`(?:[xyz]\s*[:=]?\s*)?-?\d+(?:\.\d+)?`;
+const COORDINATES_RE = new RegExp(String.raw`^${COORDINATE_NUMBER}(?:(?:\s*[,;]\s*|\s+)${COORDINATE_NUMBER}){1,2}$`, 'i');
 const parseCoordinates = (text: string) => {
-	if (!/^[\sxyz:=,;.\d-]+$/i.test(text)) return null;
-	const numbers = text.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
-	return numbers.length === 2 || numbers.length === 3 ? { x: numbers[0]!, y: numbers[1]! } : null;
+	if (!COORDINATES_RE.test(text)) return null;
+	const numbers = text.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+	return { x: numbers[0]!, y: numbers[1]! };
 };
 // World to map pixels: a least-squares line per axis through the location markers (the game's mapping is linear)
 const worldToMap = computed(() => {
@@ -227,25 +237,25 @@ const regionIndex = computed(() => new Map(regions.value.map((r, i) => [r.formId
 const layerZones = computed((): F76MapZone[] => activeLayers.value
 	.map((id, i) => ({ id, contents: layerQueries.value[i]?.data }))
 	.sort((a, b) => ZONE_LAYER_ORDER.indexOf(a.id) - ZONE_LAYER_ORDER.indexOf(b.id))
-	.flatMap(({ id, contents }) => contents?.kind !== 'zones' ? [] : contents.zones.map(z => {
+	.flatMap(({ id, contents }) => contents?.kind !== 'zones' ? [] : contents.zones.flatMap((z): F76MapZone[] => {
 		// Regions and fishing waters carry the region's form ID as their kind
 		const region = regionNames.value.get(z.kind);
 		if (id === 'camp') {
-			if (z.kind === 'blocked') return { rings: z.rings, color: ZONE_BLOCKED, tooltip: 'Здесь нельзя поставить C.A.M.P.' };
-			if (z.kind === 'near') return { rings: z.rings, color: ZONE_NEAR_BLOCKED, tooltip: 'Здесь нельзя поставить C.A.M.P.: ее граница заденет запретную зону' };
-			return { rings: z.rings, color: ZONE_ALLOWED, tooltip: null };
+			if (z.kind === 'blocked') return [{ rings: z.rings, color: ZONE_BLOCKED, tooltip: 'Здесь нельзя поставить C.A.M.P.' }];
+			if (z.kind === 'near') return [{ rings: z.rings, color: ZONE_NEAR_BLOCKED, tooltip: 'Здесь нельзя поставить C.A.M.P.: ее граница заденет запретную зону' }];
+			return [{ rings: z.rings, color: ZONE_ALLOWED, tooltip: null }];
 		}
 		if (id === 'nuke-zones') {
 			if (z.kind === 'protected')
-				return { rings: z.rings, color: ZONE_NUKE_PROTECTED, tooltip: 'Защищенная зона: сюда нельзя нанести ядерный удар' };
-			// A strike: "<flux color>:<plants inside>"
-			const [flux, count] = z.kind.split(':');
-			const { name, color } = NUKE_FLUX[flux!]!;
-			return { rings: z.rings, color, tooltip: name, label: count };
+				return [{ rings: z.rings, color: ZONE_NUKE_PROTECTED, tooltip: 'Защищенная зона: сюда нельзя нанести ядерный удар' }];
+			// A strike: "<flux color>:<plants inside>"; a flux added in a game update has no color here yet and is skipped
+			const [fluxId, count] = z.kind.split(':');
+			const flux = NUKE_FLUX[fluxId!];
+			return flux ? [{ rings: z.rings, color: flux.color, tooltip: flux.name, label: count }] : [];
 		}
 		if (id === 'fishing')
-			return { rings: z.rings, color: ZONE_WATER, tooltip: region ? `Рыбалка: рыба региона «${region}»` : 'Рыбалка' };
-		return { rings: z.rings, color: regionZoneColor(z.kind, regionIndex.value.get(z.kind) ?? 0), tooltip: region ?? null };
+			return [{ rings: z.rings, color: ZONE_WATER, tooltip: region ? `Рыбалка: рыба региона «${region}»` : 'Рыбалка' }];
+		return [{ rings: z.rings, color: regionZoneColor(z.kind, regionIndex.value.get(z.kind) ?? 0), tooltip: region ?? null }];
 	})));
 
 // Water of the found fish and the picked marker's location, over the layers
@@ -414,6 +424,10 @@ const updateQuery = () => {
 
 const selectMarker = (formId: string | null, fly = false) => {
 	selectedId.value = formId;
+	// The user's choice wins over a selection still waiting from the URL
+	pendingSelect = null;
+	// A tap gives a list row mouseenter but no mouseleave
+	highlightId.value = null;
 	const point = selected.value ?? selectedPoint.value;
 	if (fly && point) {
 		canvas.value?.flyTo(point);
@@ -460,11 +474,10 @@ watch(findQueries, () => {
 	isPanelOpen.value = false;
 });
 
-// A new find past the color count pushes out the oldest one
 const toggleFind = (key: string) => {
 	const adding = !activeFinds.value.includes(key);
 	activeFinds.value = adding
-		? [...activeFinds.value, key].slice(-MAX_FINDS)
+		? capFinds([...activeFinds.value, key])
 		: activeFinds.value.filter(k => k !== key);
 	fishToFly = adding && key.startsWith('f-') ? key : null;
 	updateQuery();
@@ -531,12 +544,20 @@ const applyPendingQuery = () => {
 		if (typeof layerParam === 'string')
 			activeLayers.value = layerParam.split(',').filter(id => layers.value.some(l => l.id === id));
 		if (typeof find === 'string')
-			activeFinds.value = find.split(',').filter(key => /^[icf]-[0-9a-f]{8}$/.test(key)).slice(-MAX_FINDS);
+			activeFinds.value = capFinds(find.split(',').filter(key => /^[icf]-[0-9a-f]{8}$/.test(key)));
 	}
 	if (pendingSelect && (locations.value.some(l => l.formId === pendingSelect) || points.value.some(o => o.id === pendingSelect))) {
 		selectedId.value = pendingSelect;
 		pendingSelect = null;
 		onCanvasReady();
+	}
+	// Everything from the URL has loaded and the id is nowhere: a stale link, forget it. The query lists must
+	// already match the layers and finds just set, or a query not created yet would count as settled
+	else if (pendingSelect && mapData.value && !pendingQuery
+		&& layerQueries.value.length === activeLayers.value.length && findQueries.value.length === activeFinds.value.length
+		&& [...layerQueries.value, ...findQueries.value].every(q => !q.isPending)) {
+		pendingSelect = null;
+		updateQuery();
 	}
 };
 
@@ -560,7 +581,7 @@ onMounted(() => {
 	applyPendingQuery();
 });
 
-watch([mapData, points], applyPendingQuery);
+watch([mapData, points, layerQueries, findQueries], applyPendingQuery);
 
 // A point leaves the map when its layer or find is turned off or the region changes; the card and ?m= go with it.
 // (A location stays in `locations` across regions, so setRegion drops it itself.)
@@ -903,7 +924,7 @@ useHead(headInput);
 				:show-icons="showIcons"
 				:show-labels="showLabels"
 				:covered-left="coveredLeft"
-				@select="id => selectMarker(id)"
+				@select="id => id ? selectMarker(id) : closeCard()"
 				@ready="onCanvasReady"
 			/>
 
