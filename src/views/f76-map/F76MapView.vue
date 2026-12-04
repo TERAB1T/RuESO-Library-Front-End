@@ -3,10 +3,10 @@ import { computed, h, nextTick, onBeforeUnmount, onMounted, onServerPrefetch, re
 import { useRoute, useRouter } from 'vue-router';
 import { useHead } from '@unhead/vue';
 import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont, faLayerGroup, faLink, faMagnifyingGlass, faMinus, faPlus, faXmark } from '@fortawesome/free-solid-svg-icons';
-import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapUpdated } from '@/composables/useApi';
+import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapMarkerArea, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED,ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -248,7 +248,7 @@ const layerZones = computed((): F76MapZone[] => activeLayers.value
 		return { rings: z.rings, color: regionZoneColor(z.kind, regionIndex.value.get(z.kind) ?? 0), tooltip: region ?? null };
 	})));
 
-// Water of the found fish, over the layers
+// Water of the found fish and the picked marker's location, over the layers
 const zones = computed((): F76MapZone[] => [
 	...layerZones.value,
 	...activeFinds.value.flatMap((_, i) => {
@@ -256,6 +256,7 @@ const zones = computed((): F76MapZone[] => [
 		const color = fishZoneColor(fishPosition(i));
 		return data ? data.zones.map(z => ({ rings: z.rings, color, tooltip: `Клюет: ${data.fish.nameRu}` })) : [];
 	}),
+	...(selected.value && markerArea.value ? markerArea.value.zones.map(z => ({ rings: z.rings, color: ZONE_LOCATION, tooltip: null })) : []),
 ]);
 
 // Items: the catalog is only needed to search, so it loads with the first search
@@ -387,6 +388,7 @@ const coordinatePoints = computed((): F76MapPoint[] => {
 const points = computed(() => [...layerPoints.value, ...findPoints.value, ...coordinatePoints.value]);
 
 const selected = computed(() => locations.value.find(m => m.formId === selectedId.value) ?? null);
+const { data: markerArea } = useFetchMapMarkerArea(computed(() => selected.value?.formId ?? null));
 const selectedPoint = computed(() => selected.value ? null : points.value.find(o => o.id === selectedId.value) ?? null);
 
 const otherStyle = computed((): F76MapStyle => mapStyle.value === 'paper' ? 'military' : 'paper');
@@ -948,6 +950,7 @@ useHead(headInput);
 						<span v-if="selected.isPts" class="map-chip map-chip-pts">Новое на PTS</span>
 						<span v-if="selected.initiallyDisabled" class="map-chip">Появляется по сюжету или событию</span>
 					</div>
+					<p v-if="markerArea?.zones.length" class="map-card-note">Обведены границы локации: здесь игра считает, что вы в ней.</p>
 
 					<dl class="map-card-details">
 						<dt>Координаты</dt>

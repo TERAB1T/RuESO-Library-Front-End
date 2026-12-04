@@ -29,6 +29,7 @@ import type {
 	F76MapItemCatalog,
 	F76MapItemPoints,
 	F76MapLayerContents,
+	F76MapMarkerArea,
 	ServerFilter
 } from '@/types';
 import type { UseQueryReturnType } from '@tanstack/vue-query'
@@ -299,6 +300,16 @@ export const useFetchMapItemCatalog = (enabled: ComputedRef<boolean>): UseQueryR
 		queryFn: () => fetchApi(prepareURL('/api/f76/map/items')),
 		staleTime: DEFAULT_STALE_TIME,
 		enabled,
+	});
+}
+
+// Borders of the picked marker's location
+export const useFetchMapMarkerArea = (markerId: ComputedRef<string | null>): UseQueryReturnType<F76MapMarkerArea | null, Error> => {
+	return useQuery({
+		queryKey: ['f76_map_marker_area', markerId],
+		queryFn: () => fetchApi(prepareURL(`/api/f76/map/markers/${markerId.value}/area`)),
+		staleTime: DEFAULT_STALE_TIME,
+		enabled: computed(() => markerId.value !== null),
 	});
 }
 

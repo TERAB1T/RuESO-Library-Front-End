@@ -855,6 +855,11 @@ export interface F76MapFishZones {
 	places: F76MapFishPlace[];
 }
 
+// The location's outer cells: where the game counts you as being in it. Empty for markers without a location.
+export interface F76MapMarkerArea {
+	zones: F76MapZoneData[];
+}
+
 // Point: [mapX, mapY, itemIndex, placeIndex (-1 — wilderness), count, inside (0/1), isPts (0/1)]
 export interface F76MapItemPoints {
 	items: F76MapItemSummary[];

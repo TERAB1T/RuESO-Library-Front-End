@@ -94,6 +94,8 @@ export const ZONE_COLORS: [string, string][] = [
 	...FISH_COLORS.map((c): [string, string] => [`${c}cc`, c]),
 	// Around a C.A.M.P. no-build zone: a lighter red than the zone itself
 	['rgba(240, 140, 140, 0.2)', 'rgba(245, 160, 160, 0.5)'],
+	// The picked marker's location: an outline over whatever layers are on
+	['rgba(255, 255, 255, 0.08)', 'rgba(255, 255, 255, 0.95)'],
 ];
 export const ZONE_ALLOWED = 0;
 export const ZONE_BLOCKED = 1;
@@ -105,6 +107,7 @@ const ZONE_FISH_FIRST = ZONE_REGION_FIRST + ZONE_REGION_COUNT;
 // position: among the found fish only
 export const fishZoneColor = (position: number) => ZONE_FISH_FIRST + position % FISH_COLORS.length;
 export const ZONE_NEAR_BLOCKED = ZONE_FISH_FIRST + FISH_COLORS.length;
+export const ZONE_LOCATION = ZONE_NEAR_BLOCKED + 1;
 export const ZONE_ALLOWED_LEGEND = 'rgba(70, 200, 90, 0.7)';
 
 // Raw flux of the plants a nuke strike covers: the parser names it by the specimen jar's color
