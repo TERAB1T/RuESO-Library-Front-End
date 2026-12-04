@@ -82,7 +82,13 @@ const isPanelCollapsed = ref(false);
 const PANEL_WIDTH = 480;
 const mobileQuery = import.meta.env.SSR ? null : window.matchMedia('(max-width: 767.98px)');
 const isMobile = ref(false);
-const onMobileChange = () => { isMobile.value = mobileQuery!.matches; };
+// Below this width the open legend (bottom left, right of the panel) reaches under the point card (top right)
+const narrowQuery = import.meta.env.SSR ? null : window.matchMedia('(max-width: 1119.98px)');
+const isNarrow = ref(false);
+const onMobileChange = () => {
+	isMobile.value = mobileQuery!.matches;
+	isNarrow.value = narrowQuery!.matches;
+};
 const coveredLeft = computed(() => isMobile.value || isPanelCollapsed.value ? 0 : PANEL_WIDTH);
 
 const canvas = ref<InstanceType<typeof F76MapCanvas>>();
@@ -90,8 +96,50 @@ const canvas = ref<InstanceType<typeof F76MapCanvas>>();
 // The map menu opens on hover; a tap (no hover on touch) opens it until a choice or a tap elsewhere
 const styleMenu = ref<HTMLElement>();
 const isStyleMenuOpen = ref(false);
+// Search results drop down over the panel instead of replacing it: the tabs and filters stay reachable while a query
+// is typed. A tap elsewhere or Esc closes them, focusing the field brings them back.
+const searchBox = ref<HTMLElement>();
+const isResultsOpen = ref(false);
+// Arrows walk the rows as in the Bootstrap docs search: down from the field to the first row, up from it back to the field
+const onResultsArrow = (e: KeyboardEvent) => {
+	const box = searchBox.value;
+	if (!box || !isResultsOpen.value) return;
+	const rows = [...box.querySelectorAll<HTMLElement>('.map-search-results button:not(:disabled)')];
+	if (!rows.length) return;
+	e.preventDefault();
+	const i = rows.indexOf(document.activeElement as HTMLElement);
+	if (e.key === 'ArrowDown') rows[Math.min(i + 1, rows.length - 1)]!.focus();
+	else if (i <= 0) box.querySelector('input')!.focus();
+	else rows[i - 1]!.focus();
+};
+// Esc from a row too: the row goes away with the list, so the focus returns to the field
+// Closing by keyboard leaves no mouseleave: a location row's map highlight would stay on
+const hideResults = (focusField: boolean) => {
+	// Focus first: the field's focus handler opens the list
+	if (focusField) searchBox.value?.querySelector('input')!.focus();
+	isResultsOpen.value = false;
+	highlightId.value = null;
+};
+const closeResults = () => {
+	if (isResultsOpen.value) hideResults(true);
+};
+// The first Esc closes the list and keeps the query; with the list closed, the field's own Esc clears it
+const onSearchEsc = (e: KeyboardEvent) => {
+	if (isResultsOpen.value && query.value) e.preventDefault();
+};
+// Tab out of the field and the list: the list would hide the tabs that take the focus next
+const onSearchFocusOut = (e: FocusEvent) => {
+	if (isResultsOpen.value && !searchBox.value?.contains(e.relatedTarget as Node | null)) hideResults(false);
+};
+// The picked row leaves with the list: on desktop the focus goes back to the field instead of the page;
+// on a phone the panel closes and a focused field would bring up the keyboard
+const pickLocation = (formId: string) => {
+	selectMarker(formId, true);
+	hideResults(!isMobile.value);
+};
 const onDocumentPointerDown = (e: PointerEvent) => {
 	if (isStyleMenuOpen.value && !styleMenu.value?.contains(e.target as Node)) isStyleMenuOpen.value = false;
+	if (isResultsOpen.value && !searchBox.value?.contains(e.target as Node)) isResultsOpen.value = false;
 };
 
 const normalize = (s: string) => s.toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/["«»“”'’]/g, '');
@@ -323,10 +371,40 @@ const finds = computed(() => activeFinds.value.map((key, i) => {
 			? findFishData(i)?.fish.nameRu ?? catalog.value?.fish.find(f => f.formId === id)?.nameRu ?? '…'
 			: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
 	const count = data ? data.points.reduce((sum, p) => sum + p[4], 0) : null;
-	const color = isFish ? FISH_COLORS[fishPosition(i) % FISH_COLORS.length] : POINT_COLORS[itemColorIndex(i)];
+	const color = isFish ? FISH_COLORS[fishPosition(i) % FISH_COLORS.length]! : POINT_COLORS[itemColorIndex(i)]!;
 	return { key, name, isComponent, isFish, count, color };
 }));
-const isFishFound = computed(() => finds.value.some(f => f.isFish));
+// Legend of the area layers that are on and of the found fish, in a box over the map's bottom left
+type LegendRow = { background: string; border?: string; text: string };
+// Swatches drop the map colors' alpha: a small half-transparent square on the dark box turned every red into one
+const opaque = (color: string) => color.replace(/^rgba\((\d+), (\d+), (\d+), [\d.]+\)$/, 'rgb($1, $2, $3)');
+const zoneSwatch = (color: number): Pick<LegendRow, 'background'> => ({ background: opaque(ZONE_COLORS[color]![1]) });
+const legend = computed(() => {
+	const sections: { id: string; title: string; rows: LegendRow[]; note?: string }[] = [];
+	const on = (id: string) => activeLayers.value.includes(id);
+	const title = (id: string) => layers.value.find(l => l.id === id)?.nameRu ?? id;
+	if (on('camp')) sections.push({ id: 'camp', title: title('camp'), rows: [
+		{ background: opaque(ZONE_ALLOWED_LEGEND), text: 'можно установить C.A.M.P.' },
+		// Both no-build kinds in one square split corner to corner
+		{ background: `linear-gradient(135deg, ${opaque(ZONE_COLORS[ZONE_BLOCKED]![1])} 50%, ${opaque(ZONE_COLORS[ZONE_NEAR_BLOCKED]![1])} 50%)`, text: 'нельзя установить C.A.M.P.' },
+	] });
+	if (on('nuke-zones')) sections.push({ id: 'nuke-zones', title: title('nuke-zones'), rows: [
+		// The map darkened under a white outline, as drawn
+		{ background: ZONE_COLORS[ZONE_NUKE_PROTECTED]![0], border: ZONE_COLORS[ZONE_NUKE_PROTECTED]![1], text: 'нельзя нанести ядерный удар' },
+		// The names start with a capital elsewhere (map tooltips); in the legend's rows, lowercase like the rest
+		...Object.values(NUKE_FLUX).map(f => ({ ...zoneSwatch(f.color), text: f.name.charAt(0).toLocaleLowerCase('ru') + f.name.slice(1) })),
+	], note: 'Число — количество растений в области, с которых после ядерного удара можно собрать флюс указанного типа.' });
+	if (on('fishing')) sections.push({ id: 'fishing', title: title('fishing'), rows: [
+		{ ...zoneSwatch(ZONE_WATER), text: 'можно ловить рыбу' },
+	] });
+	if (on('regions')) sections.push({ id: 'regions', title: title('regions'),
+		rows: regions.value.map((r, i) => ({ ...zoneSwatch(regionZoneColor(r.formId, i)), text: r.nameRu })) });
+	const fish = finds.value.filter(f => f.isFish);
+	if (fish.length) sections.push({ id: 'fish', title: 'Рыба', rows: fish.map(f => ({ background: f.color, text: f.name })),
+		note: 'Вода, где рыба может клюнуть. Погода, наживка и сезон не учитываются: местные легенды и сезонные рыбы клюют только в свое время.' });
+	return sections;
+});
+const isLegendOpen = ref(true);
 
 // Finds from the search: ores and junk components have their own toggles in the panel
 const searchFinds = computed(() => finds.value.filter(f => !f.isComponent && !ores.value.some(o => `i-${o.id}` === f.key)));
@@ -400,6 +478,10 @@ const points = computed(() => [...layerPoints.value, ...findPoints.value, ...coo
 const selected = computed(() => locations.value.find(m => m.formId === selectedId.value) ?? null);
 const { data: markerArea } = useFetchMapMarkerArea(computed(() => selected.value?.formId ?? null));
 const selectedPoint = computed(() => selected.value ? null : points.value.find(o => o.id === selectedId.value) ?? null);
+// The card opening where the open legend would go under it (phone, narrow window with the panel open): the legend folds
+watch(() => !!(selected.value || selectedPoint.value), isCardOpen => {
+	if (isCardOpen && (isMobile.value || (isNarrow.value && !isPanelCollapsed.value))) isLegendOpen.value = false;
+});
 
 const otherStyle = computed((): F76MapStyle => mapStyle.value === 'paper' ? 'military' : 'paper');
 
@@ -512,6 +594,7 @@ const toggleLabels = () => {
 
 // Enter takes the typed coordinates, else the first result: a resource, a fish, an item, then a location
 const onSearchEnter = () => {
+	hideResults(false);
 	if (typedCoordinates.value?.onMap) {
 		showCoordinates(typedCoordinates.value);
 		return;
@@ -563,13 +646,17 @@ const applyPendingQuery = () => {
 
 onBeforeUnmount(() => {
 	mobileQuery?.removeEventListener('change', onMobileChange);
+	narrowQuery?.removeEventListener('change', onMobileChange);
 	document.removeEventListener('pointerdown', onDocumentPointerDown);
 });
 
 onMounted(() => {
 	onMobileChange();
+	// Open, it covers half of a phone's map
+	isLegendOpen.value = !isMobile.value;
 	loadCollected();
 	mobileQuery!.addEventListener('change', onMobileChange);
+	narrowQuery!.addEventListener('change', onMobileChange);
 	document.addEventListener('pointerdown', onDocumentPointerDown);
 	const { m, region, style, layers: layerParam, find, xy, icons, labels } = route.query;
 	if (typeof xy === 'string') coordinatePoint.value = parseCoordinates(xy);
@@ -651,37 +738,15 @@ useHead(headInput);
 				</p>
 			</header>
 
-			<div class="map-search">
-				<Icon :icon="faMagnifyingGlass" class="map-search-icon" />
-				<input :value="search" type="search" class="form-control" placeholder="Локация, предмет, ресурс или координаты" aria-label="Поиск локаций, предметов и координат" @input="search = ($event.target as HTMLInputElement).value" @keydown.enter.prevent="onSearchEnter">
-				<button v-if="search" type="button" class="map-search-clear" aria-label="Очистить поиск" @click="search = ''">
-					<Icon :icon="faXmark" />
-				</button>
-			</div>
-
-			<ul v-if="!query" class="nav nav-tabs nav-fill map-tabs" role="tablist">
-				<li class="nav-item" role="presentation">
-					<button type="button" class="nav-link" :class="{ active: tab === 'layers' }" role="tab" :aria-selected="tab === 'layers'" @click="tab = 'layers'">
-						Слои<span v-if="activeCount" class="map-tab-count">{{ activeCount }}</span>
+			<div ref="searchBox" class="map-search-box" @keydown.esc="closeResults" @keydown.down="onResultsArrow" @keydown.up="onResultsArrow" @focusout="onSearchFocusOut">
+				<div class="map-search">
+					<Icon :icon="faMagnifyingGlass" class="map-search-icon" />
+					<input :value="search" type="search" class="form-control" placeholder="Локация, предмет, ресурс или координаты" aria-label="Поиск локаций, предметов и координат" @focus="isResultsOpen = true" @click="isResultsOpen = true" @input="search = ($event.target as HTMLInputElement).value; isResultsOpen = true" @keydown.enter.prevent="onSearchEnter" @keydown.esc="onSearchEsc">
+					<button v-if="search" type="button" class="map-search-clear" aria-label="Очистить поиск" @click="search = ''">
+						<Icon :icon="faXmark" />
 					</button>
-				</li>
-				<li class="nav-item" role="presentation">
-					<button type="button" class="nav-link" :class="{ active: tab === 'locations' }" role="tab" :aria-selected="tab === 'locations'" @click="tab = 'locations'">
-						Локации<span v-if="locations.length" class="map-tab-count">{{ mapMarkers.length }}</span>
-					</button>
-				</li>
-			</ul>
-
-			<div class="map-panel-scroll">
-				<!-- Both tabs: the region filters locations and layer points alike -->
-				<template v-if="!query">
-					<label class="visually-hidden" for="map-region">Регион</label>
-					<select id="map-region" class="form-select map-region" :value="regionId ?? ''" @change="setRegion(($event.target as HTMLSelectElement).value || null)">
-						<option value="">Вся Аппалачия</option>
-						<option v-for="r in regions" :key="r.formId" :value="r.formId">{{ r.nameRu }}</option>
-					</select>
-				</template>
-				<template v-if="query">
+				</div>
+				<div v-if="isResultsOpen && query" class="map-search-results" role="region" aria-label="Результаты поиска">
 					<section v-if="typedCoordinates" class="map-group">
 						<h2 class="map-group-title">Координаты</h2>
 						<ul class="map-list">
@@ -753,9 +818,71 @@ useHead(headInput);
 							<li v-if="catalog && !itemResults.length && !componentResults.length && !fishResults.length" class="map-list-empty">Предметов не найдено</li>
 						</ul>
 					</section>
-				</template>
 
-				<template v-else-if="tab === 'layers'">
+					<section class="map-group">
+						<h2 class="map-group-title">
+							Локации
+							<span class="map-group-count">{{ listMarkers.length }}</span>
+						</h2>
+
+						<div v-if="isMapPending" class="skeleton placeholder-glow">
+							<span class="visually-hidden" role="status">Загрузка…</span>
+							<div v-for="n in SKELETON_ROWS" :key="n" class="map-list-item" aria-hidden="true">
+								<span class="placeholder map-list-icon"></span>
+								<span class="placeholder col-8"></span>
+							</div>
+						</div>
+
+						<div v-else-if="isMapError" class="alert alert-danger mt-2">
+							Не удалось загрузить карту. Попробуйте обновить страницу.
+						</div>
+
+						<ul v-else class="map-list">
+							<li v-for="m in listMarkers" :key="m.formId">
+								<button
+									type="button"
+									class="map-list-item"
+									:class="{ active: m.formId === selectedId }"
+									@click="pickLocation(m.formId)"
+									@mouseenter="highlightId = m.formId"
+									@mouseleave="highlightId = null"
+								>
+									<img :src="iconUrl(m.icon)" alt="" width="24" height="24" class="map-list-icon" loading="lazy">
+									<span class="map-list-name">
+										{{ m.nameRu }}
+										<span v-if="m.nameEn !== m.nameRu" class="map-list-sub">{{ m.nameEn }}</span>
+									</span>
+									<span v-if="m.isPts" class="map-pts">PTS</span>
+								</button>
+							</li>
+							<li v-if="!listMarkers.length" class="map-list-empty">Локаций не найдено</li>
+						</ul>
+					</section>
+				</div>
+			</div>
+
+			<ul class="nav nav-tabs nav-fill map-tabs" role="tablist">
+				<li class="nav-item" role="presentation">
+					<button type="button" class="nav-link" :class="{ active: tab === 'layers' }" role="tab" :aria-selected="tab === 'layers'" @click="tab = 'layers'">
+						Слои<span v-if="activeCount" class="map-tab-count">{{ activeCount }}</span>
+					</button>
+				</li>
+				<li class="nav-item" role="presentation">
+					<button type="button" class="nav-link" :class="{ active: tab === 'locations' }" role="tab" :aria-selected="tab === 'locations'" @click="tab = 'locations'">
+						Локации<span v-if="locations.length" class="map-tab-count">{{ mapMarkers.length }}</span>
+					</button>
+				</li>
+			</ul>
+
+			<div class="map-panel-scroll">
+				<!-- Both tabs: the region filters locations and layer points alike -->
+				<label class="visually-hidden" for="map-region">Регион</label>
+				<select id="map-region" class="form-select map-region" :value="regionId ?? ''" @change="setRegion(($event.target as HTMLSelectElement).value || null)">
+					<option value="">Вся Аппалачия</option>
+					<option v-for="r in regions" :key="r.formId" :value="r.formId">{{ r.nameRu }}</option>
+				</select>
+
+				<template v-if="tab === 'layers'">
 					<!-- Always shown: appearing on the first toggle, it pushed the clicked row down -->
 					<div class="map-active">
 						<template v-if="activeCount">Включено на карте: {{ activeCount }}</template>
@@ -780,25 +907,6 @@ useHead(headInput);
 								<span class="map-toggle-name">{{ l.nameRu }}<span v-if="l.isPts" class="map-pts">PTS</span></span>
 							</button>
 						</div>
-						<p v-if="activeLayers.includes('camp')" class="map-hint">
-							<span class="map-legend" :style="{ background: ZONE_ALLOWED_LEGEND }"></span> можно установить C.A.M.P.,
-							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_BLOCKED]![1] }"></span> нельзя,
-							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_NEAR_BLOCKED]![1] }"></span> нельзя: граница C.A.M.P. заденет запретную зону.
-						</p>
-						<p v-if="activeLayers.includes('fishing')" class="map-hint">
-							Вода, где под поплавком хватает глубины. Рыба зависит от региона: он в подсказке при наведении.
-						</p>
-						<template v-if="activeLayers.includes('nuke-zones')">
-							<p class="map-hint">
-								Затемнена защищенная зона: сюда нельзя нанести ядерный удар. Круги — по три удара на каждый флюс,
-								которые накрывают больше всего растений: в зоне удара они облучаются и дают сырой флюс. Число в круге — сколько там растений.
-							</p>
-							<p class="map-hint">
-								<template v-for="(f, key, i) in NUKE_FLUX" :key="key">
-									<span class="map-legend" :style="{ background: ZONE_COLORS[f.color]![1] }"></span> {{ f.name }}{{ i < Object.keys(NUKE_FLUX).length - 1 ? ', ' : '.' }}
-								</template>
-							</p>
-						</template>
 					</section>
 
 					<section v-if="searchFinds.length" class="map-group">
@@ -810,9 +918,6 @@ useHead(headInput);
 								<span class="map-toggle-count">{{ f.count ?? '' }}</span>
 							</button>
 						</div>
-						<p v-if="isFishFound" class="map-hint">
-							Рыба — вода, где она может клюнуть. Погода, наживка и сезон не учитываются: местные легенды и сезонные рыбы клюют только в свое время.
-						</p>
 					</section>
 
 					<section v-if="pointLayers.length" class="map-group">
@@ -865,12 +970,7 @@ useHead(headInput);
 					</section>
 				</template>
 
-				<section v-if="query || tab === 'locations'" class="map-group">
-					<h2 v-if="query" class="map-group-title">
-						Локации
-						<span class="map-group-count">{{ listMarkers.length }}</span>
-					</h2>
-
+				<section v-else class="map-group">
 					<div v-if="isMapPending" class="skeleton placeholder-glow">
 						<span class="visually-hidden" role="status">Загрузка…</span>
 						<div v-for="n in SKELETON_ROWS" :key="n" class="map-list-item" aria-hidden="true">
@@ -884,7 +984,7 @@ useHead(headInput);
 					</div>
 
 					<ul v-else class="map-list">
-						<li v-for="m in listMarkers" :id="`map-item-${m.formId}`" :key="m.formId">
+						<li v-for="m in mapMarkers" :id="`map-item-${m.formId}`" :key="m.formId">
 							<button
 								type="button"
 								class="map-list-item"
@@ -901,7 +1001,7 @@ useHead(headInput);
 								<span v-if="m.isPts" class="map-pts">PTS</span>
 							</button>
 						</li>
-						<li v-if="!listMarkers.length" class="map-list-empty">Локаций не найдено</li>
+						<li v-if="!mapMarkers.length" class="map-list-empty">Локаций не найдено</li>
 					</ul>
 				</section>
 			</div>
@@ -927,6 +1027,25 @@ useHead(headInput);
 				@select="id => id ? selectMarker(id) : closeCard()"
 				@ready="onCanvasReady"
 			/>
+
+			<section v-if="legend.length" class="map-legend-box" aria-label="Обозначения">
+				<button type="button" class="map-legend-head" :aria-expanded="isLegendOpen" @click="isLegendOpen = !isLegendOpen">
+					Обозначения
+					<Icon :icon="faChevronDown" class="map-legend-chevron" />
+				</button>
+				<div v-if="isLegendOpen" class="map-legend-body">
+					<div v-for="s in legend" :key="s.id" class="map-legend-section">
+						<h3 class="map-legend-title">{{ s.title }}</h3>
+						<ul class="map-legend-rows">
+							<li v-for="(r, i) in s.rows" :key="i">
+								<span class="map-legend-swatch" :style="{ background: r.background, boxShadow: r.border ? `inset 0 0 0 1.5px ${r.border}` : undefined }"></span>
+								{{ r.text }}
+							</li>
+						</ul>
+						<p v-if="s.note" class="map-legend-note">{{ s.note }}</p>
+					</div>
+				</div>
+			</section>
 
 			<div ref="styleMenu" class="map-style-menu" :class="{ open: isStyleMenuOpen }" @pointerenter="canvas?.prefetchStyle(otherStyle)">
 				<button type="button" class="map-style-button" aria-label="Подложка карты" aria-haspopup="true" :aria-expanded="isStyleMenuOpen" @click="isStyleMenuOpen = !isStyleMenuOpen" @focus="canvas?.prefetchStyle(otherStyle)">
@@ -1062,6 +1181,8 @@ $pts-bg: #a2295f;
 	width: $panel-width;
 	border-right: 1px solid $line;
 	background: var(--bs-block-bg);
+	// The floating boxes' shadow (map-floating): the panel lies over the map like them
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
 	transition: transform 0.25s cubic-bezier(0, 0, 0.2, 1);
 	z-index: 20;
 
@@ -1366,13 +1487,6 @@ $pts-bg: #a2295f;
 	color: $muted;
 }
 
-.map-legend {
-	display: inline-block;
-	width: 0.6rem;
-	height: 0.6rem;
-	border-radius: 2px;
-}
-
 // The catalogs' PTS color, at the size of a list row
 .map-pts {
 	flex: none;
@@ -1494,6 +1608,8 @@ $pts-bg: #a2295f;
 	border-left: 0;
 	border-radius: 0 6px 6px 0;
 	background: var(--bs-block-bg);
+	// The panel's shadow, to the right only: leftward it would fall on the panel itself
+	box-shadow: 6px 2px 12px -4px rgba(0, 0, 0, 0.5);
 	color: $muted;
 	font-size: 0.75rem;
 	transition: color 0.15s;
@@ -1753,6 +1869,176 @@ $pts-bg: #a2295f;
 	}
 }
 
+// Legend of the layers that are on: the map's free bottom left corner, right of the panel and of its collapse tab
+// (1.5rem out of the panel's edge, halfway down: a tall legend covered it)
+.map-legend-box {
+	@include map-floating;
+	position: absolute;
+	left: calc($panel-width + 1.5rem + 0.5rem);
+	bottom: 0.75rem;
+	display: flex;
+	flex-direction: column;
+	width: 260px;
+	// Clear of the map buttons' column on the right
+	max-width: calc(100% - #{$panel-width} - 2rem - 2.5rem - 1.5rem);
+	max-height: calc(100% - 1.5rem);
+	border-radius: 8px;
+	font-size: 0.8125rem;
+	line-height: 1.35;
+	transition: left 0.25s cubic-bezier(0, 0, 0.2, 1);
+	z-index: 10;
+
+	.panel-collapsed & {
+		left: calc(1.5rem + 0.5rem);
+		max-width: calc(100% - 2rem - 2.5rem - 1.5rem);
+	}
+}
+
+.map-legend-head {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	flex: none;
+	padding: 0.6rem 0.85rem 0.85rem;
+	border: 0;
+	background: transparent;
+	color: var(--bs-body-color);
+	font-size: 0.75rem;
+	font-weight: 600;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	text-align: left;
+
+	&:hover {
+		color: var(--bs-primary);
+	}
+}
+
+.map-legend-chevron {
+	margin-left: auto;
+	font-size: 0.7rem;
+	transition: transform 0.15s;
+
+	[aria-expanded="true"] > & {
+		transform: rotate(180deg);
+	}
+}
+
+.map-legend-body {
+	min-height: 0;
+	padding: 0 0.85rem 0.75rem;
+	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+}
+
+.map-legend-section + .map-legend-section {
+	margin-top: 0.75rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid $line;
+}
+
+.map-legend-title {
+	margin: 0 0 0.6rem;
+	font-size: 0.8125rem;
+	font-weight: 600;
+}
+
+.map-legend-rows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+
+	li {
+		display: flex;
+		align-items: baseline;
+		gap: 0.5rem;
+
+		& + li {
+			margin-top: 0.25rem;
+		}
+	}
+}
+
+.map-legend-swatch {
+	flex: none;
+	width: 0.875rem;
+	height: 0.875rem;
+	border-radius: 2px;
+	// On the text's baseline
+	transform: translateY(0.15rem);
+}
+
+.map-legend-note {
+	margin: 0.4rem 0 0;
+	color: $muted;
+}
+
+.map-search-box {
+	position: relative;
+	// Over the tabs and the panel's list
+	z-index: 5;
+}
+
+// A Bootstrap dropdown menu over the panel: its own card a few px under the field, a step lighter than the panel,
+// rows lit on hover and keyboard focus. What is left of the panel below stays visible and clickable.
+.map-search-results {
+	position: absolute;
+	// The field's bottom margin, then Bootstrap's dropdown spacer
+	top: calc(100% - 0.5rem + 2px);
+	left: $panel-pad;
+	right: $panel-pad;
+	max-height: min(60vh, 34rem);
+	padding: 0.25rem 0.375rem;
+	border: 1px solid $line;
+	border-radius: 8px;
+	background: #222229;
+	// Downward only (negative spread): a shadow above lifted the top edge off the field
+	box-shadow: 0 20px 32px -12px rgba(0, 0, 0, 0.75), 0 8px 12px -6px rgba(0, 0, 0, 0.5);
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+
+	.map-group {
+		margin: 0;
+		padding: 0.5rem 0 0.25rem;
+	}
+
+	// Full-width dividers between the groups (the panel's own margins made the list scroll sideways)
+	.map-group + .map-group {
+		margin: 0.25rem -0.375rem 0;
+		padding: 0.75rem 0.375rem 0.25rem;
+		border-top: 1px solid $line;
+	}
+
+	.map-group-title {
+		padding: 0 0.625rem;
+	}
+
+	.map-list {
+		margin: 0;
+	}
+
+	.map-list-item,
+	.map-list-more,
+	.map-list-empty {
+		padding: 0.45rem 0.625rem;
+		border-radius: 6px;
+	}
+
+	.map-list-item,
+	.map-list-more {
+		transition: background-color 0.1s, color 0.1s;
+
+		&:hover:not(:disabled),
+		&:focus-visible {
+			background: rgba(255, 255, 255, 0.07);
+			outline: 0;
+		}
+	}
+}
+
 @media (max-width: 767.98px) {
 	.map-panel {
 		width: 100%;
@@ -1812,6 +2098,18 @@ $pts-bg: #a2295f;
 	// Room for the floating panel button
 	.map-panel-scroll {
 		padding-bottom: 4.5rem;
+	}
+
+	// The bottom belongs to the card and the panel button, the top right to the map buttons.
+	// With .panel-collapsed too: the desktop rule for it is more specific
+	.map-legend-box,
+	.panel-collapsed .map-legend-box {
+		top: 0.75rem;
+		bottom: auto;
+		left: 0.75rem;
+		width: 220px;
+		max-width: calc(100% - 4.5rem);
+		max-height: calc(100% - 6rem);
 	}
 
 	.map-card {

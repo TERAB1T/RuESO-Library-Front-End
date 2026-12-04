@@ -440,8 +440,9 @@ onMounted(async () => {
 		const marker = feature?.get('marker') as F76MapMarker | undefined;
 		const object = feature?.get('object') as F76MapPoint | undefined;
 		const [x, y] = event.pixel as [number, number];
-		// Labels already name the markers when zoomed in
-		if (marker) tooltip.value = olMap.getView().getResolution()! > LABEL_MAX_RESOLUTION ? { text: marker.nameRu, x, y } : null;
+		// The name where the label layer is off or zoomed out past; a label hidden by declutter still gets no tooltip
+		const labelShown = props.showLabels && olMap.getView().getResolution()! <= LABEL_MAX_RESOLUTION;
+		if (marker) tooltip.value = labelShown ? null : { text: marker.nameRu, x, y };
 		else if (object) tooltip.value = { text: object.placeNameRu ? `${object.name} — ${object.placeNameRu}` : object.name, x, y };
 		else if (props.zones.length) {
 			// The topmost area with something to say. Not forEachFeatureAtPixel: WebGL hit detection gives only the
