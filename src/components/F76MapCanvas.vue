@@ -423,7 +423,15 @@ onMounted(async () => {
 	olMap.getView().on('change:resolution', updateRegions);
 	setLayerObjects(props.objects);
 	setZones(props.zones);
-	markerLayer?.setVisible(props.showIcons);
+	// OpenLayers creates its own atlas image on the layer's first render and does not redraw when it loads: icons first
+	// shown later (after a hard reload, fetched again) stayed black squares. So the layer renders once at start, unseen.
+	if (markerLayer && !props.showIcons) {
+		markerLayer.setOpacity(0);
+		markerLayer.once('postrender', () => {
+			markerLayer!.setOpacity(1);
+			markerLayer!.setVisible(props.showIcons);
+		});
+	}
 	labelLayer.setVisible(props.showLabels);
 	updateSelected();
 
