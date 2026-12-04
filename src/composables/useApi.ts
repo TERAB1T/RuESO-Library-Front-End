@@ -25,6 +25,7 @@ import type {
 	CrownCrate,
 	CrownCrateListItem,
 	F76MapData,
+	F76MapFishZones,
 	F76MapItemCatalog,
 	F76MapItemPoints,
 	F76MapLayerContents,
@@ -301,12 +302,17 @@ export const useFetchMapItemCatalog = (enabled: ComputedRef<boolean>): UseQueryR
 	});
 }
 
-// Points of the items and resources put on the map: an item ('i-<id>') or every item that scraps into a component ('c-<id>')
+// What the search puts on the map: points of an item ('i-<id>') or of every item that scraps into a component ('c-<id>'),
+// or the water where a fish bites ('f-<id>')
+const findUrl = (key: string) => key.startsWith('f-')
+	? `/api/f76/map/fish/${key.slice(2)}/zones`
+	: `/api/f76/map/${key.startsWith('c-') ? 'components' : 'items'}/${key.slice(2)}/points`;
+
 export const useFetchMapItemPoints = (keys: ComputedRef<string[]>) => {
 	return useQueries({
 		queries: computed(() => keys.value.map(key => ({
 			queryKey: ['f76_map_item_points', key],
-			queryFn: (): Promise<F76MapItemPoints | null> => fetchApi(prepareURL(`/api/f76/map/${key.startsWith('c-') ? 'components' : 'items'}/${key.slice(2)}/points`)),
+			queryFn: (): Promise<F76MapItemPoints | F76MapFishZones | null> => fetchApi(prepareURL(findUrl(key))),
 			staleTime: DEFAULT_STALE_TIME,
 		}))),
 	});

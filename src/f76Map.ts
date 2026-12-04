@@ -35,11 +35,17 @@ export interface F76MapZone {
 
 // Point colors. No blues or cyans: location icons are blue. The first six belong to the layers,
 // the rest go to found items and resources in turn.
+// Found fish in turn: nuclear green first
+export const FISH_COLORS = ['#39ff14', '#ff3df5', '#ffe600', '#ff7a00', '#ffffff'];
+const FIND_COLORS = ['#ffffff', '#d9ff3d', '#a0703c', '#9aa0a6', '#8e1b3a', '#1fbf75'];
 export const POINT_COLORS = [
 	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2', '#3fe0b0',
-	'#ffffff', '#d9ff3d', '#a0703c', '#9aa0a6', '#8e1b3a', '#1fbf75',
+	...FIND_COLORS,
+	// Entrances of the interiors where a found fish bites
+	...FISH_COLORS,
 ];
 export const LAYER_COLOR_COUNT = 7;
+export const FIND_COLOR_COUNT = FIND_COLORS.length;
 
 // A layer keeps its color however the layer list is sorted or grows
 const LAYER_COLOR_INDEX: Record<string, number> = {
@@ -56,12 +62,14 @@ const LAYER_COLOR_INDEX: Record<string, number> = {
 export const layerColorIndex = (layerId: string, position: number) =>
 	LAYER_COLOR_INDEX[layerId] ?? position % LAYER_COLOR_COUNT;
 
-export const itemColorIndex = (position: number) => LAYER_COLOR_COUNT + position % (POINT_COLORS.length - LAYER_COLOR_COUNT);
+export const itemColorIndex = (position: number) => LAYER_COLOR_COUNT + position % FIND_COLOR_COUNT;
+// position: among the found fish only
+export const fishPointColor = (position: number) => LAYER_COLOR_COUNT + FIND_COLOR_COUNT + position % FISH_COLORS.length;
 
 // Area colors: [fill, outline]
 export const ZONE_COLORS: [string, string][] = [
-	// C.A.M.P. zones
-	['rgba(70, 200, 90, 0.2)', 'rgba(70, 200, 90, 0.7)'],
+	// C.A.M.P. zones; the allowed area has no outline (the legend uses ZONE_ALLOWED_LEGEND)
+	['rgba(70, 200, 90, 0.2)', 'rgba(0, 0, 0, 0)'],
 	['rgba(229, 72, 77, 0.35)', 'rgba(229, 72, 77, 0.85)'],
 	// Fishing waters: water is the one blue thing allowed
 	['rgba(40, 170, 255, 0.55)', 'rgba(120, 210, 255, 0.95)'],
@@ -82,12 +90,22 @@ export const ZONE_COLORS: [string, string][] = [
 	['rgba(0, 150, 136, 0.22)', 'rgba(77, 182, 172, 0.9)'],
 	['rgba(158, 158, 158, 0.25)', 'rgba(224, 224, 224, 0.9)'],
 	['rgba(121, 85, 72, 0.3)', 'rgba(161, 136, 127, 0.95)'],
+	// Found fish: nearly opaque, the water strips are too thin to read through a faint fill
+	...FISH_COLORS.map((c): [string, string] => [`${c}cc`, c]),
+	// Around a C.A.M.P. no-build zone: a lighter red than the zone itself
+	['rgba(240, 140, 140, 0.2)', 'rgba(245, 160, 160, 0.5)'],
 ];
 export const ZONE_ALLOWED = 0;
 export const ZONE_BLOCKED = 1;
 export const ZONE_WATER = 2;
 export const ZONE_NUKE_PROTECTED = 3;
 const ZONE_REGION_FIRST = 9;
+const ZONE_REGION_COUNT = 8;
+const ZONE_FISH_FIRST = ZONE_REGION_FIRST + ZONE_REGION_COUNT;
+// position: among the found fish only
+export const fishZoneColor = (position: number) => ZONE_FISH_FIRST + position % FISH_COLORS.length;
+export const ZONE_NEAR_BLOCKED = ZONE_FISH_FIRST + FISH_COLORS.length;
+export const ZONE_ALLOWED_LEGEND = 'rgba(70, 200, 90, 0.7)';
 
 // Raw flux of the plants a nuke strike covers: the parser names it by the specimen jar's color
 export const NUKE_FLUX: Record<string, { name: string; color: number }> = {
@@ -112,7 +130,7 @@ const REGION_ZONE_COLORS: Record<string, number> = {
 
 // A region without a fixed color takes the region colors in list order
 export const regionZoneColor = (formId: string, position: number) =>
-	REGION_ZONE_COLORS[formId] ?? ZONE_REGION_FIRST + position % (ZONE_COLORS.length - ZONE_REGION_FIRST);
+	REGION_ZONE_COLORS[formId] ?? ZONE_REGION_FIRST + position % ZONE_REGION_COUNT;
 
 export const ITEM_CATEGORY_NAMES: Record<string, string> = {
 	junk: 'Хлам',

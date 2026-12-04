@@ -367,6 +367,7 @@ onMounted(async () => {
 			extent: EXTENT,
 			constrainOnlyCenter: true,
 			showFullExtent: true,
+			enableRotation: false,
 			padding: [0, 0, 0, props.coveredLeft],
 		}),
 	});

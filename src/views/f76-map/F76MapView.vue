@@ -6,12 +6,12 @@ import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { ITEM_CATEGORY_NAMES, LAYER_COLOR_COUNT, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_BLOCKED, ZONE_COLORS, ZONE_NUKE_PROTECTED, ZONE_WATER, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
 import type { ReactiveHead } from '@unhead/vue';
-import type { F76MapItem } from '@/types';
+import type { F76MapFishZones, F76MapItem, F76MapItemPoints } from '@/types';
 import type { F76MapPoint, F76MapStyle, F76MapZone } from '@/f76Map';
 
 const TITLE = 'Интерактивная карта Fallout 76';
@@ -44,9 +44,9 @@ const regionId = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const highlightId = ref<string | null>(null);
 const activeLayers = ref<string[]>([]);
-// Items and resources on the map: 'i-<item id>' or 'c-<component id>'; each has its own color, so there are as many as colors
+// Items, resources and fish on the map: 'i-<item id>', 'c-<component id>', 'f-<fish id>'; each has its own color, so there are as many as colors
 const activeFinds = ref<string[]>([]);
-const MAX_FINDS = POINT_COLORS.length - LAYER_COLOR_COUNT;
+const MAX_FINDS = FIND_COLOR_COUNT;
 const showIcons = ref(true);
 const showLabels = ref(true);
 const search = ref('');
@@ -187,7 +187,7 @@ const acceptCollectedNotice = () => {
 const layerColor = (id: string) => {
 	const layer = layers.value.find(l => l.id === id);
 	if (layer?.kind !== 'zones') return POINT_COLORS[layerColorIndex(id, layers.value.indexOf(layer!))];
-	if (id === 'camp') return `linear-gradient(135deg, ${ZONE_COLORS[ZONE_ALLOWED]![1]} 50%, ${ZONE_COLORS[ZONE_BLOCKED]![1]} 50%)`;
+	if (id === 'camp') return `linear-gradient(135deg, ${ZONE_ALLOWED_LEGEND} 50%, ${ZONE_COLORS[ZONE_BLOCKED]![1]} 50%)`;
 	if (id === 'fishing') return ZONE_COLORS[ZONE_WATER]![1];
 	if (id === 'nuke-zones') return `conic-gradient(${Object.values(NUKE_FLUX).map(f => ZONE_COLORS[f.color]![1]).join(', ')})`;
 	return `conic-gradient(${regions.value.map((r, i) => ZONE_COLORS[regionZoneColor(r.formId, i)]![1]).join(', ')})`;
@@ -224,14 +224,17 @@ const layerPoints = computed((): F76MapPoint[] => activeLayers.value.flatMap((id
 const ZONE_LAYER_ORDER = ['regions', 'fishing', 'nuke-zones', 'camp'];
 const regionIndex = computed(() => new Map(regions.value.map((r, i) => [r.formId, i])));
 
-const zones = computed((): F76MapZone[] => activeLayers.value
+const layerZones = computed((): F76MapZone[] => activeLayers.value
 	.map((id, i) => ({ id, contents: layerQueries.value[i]?.data }))
 	.sort((a, b) => ZONE_LAYER_ORDER.indexOf(a.id) - ZONE_LAYER_ORDER.indexOf(b.id))
 	.flatMap(({ id, contents }) => contents?.kind !== 'zones' ? [] : contents.zones.map(z => {
 		// Regions and fishing waters carry the region's form ID as their kind
 		const region = regionNames.value.get(z.kind);
-		if (id === 'camp')
-			return { rings: z.rings, color: z.kind === 'blocked' ? ZONE_BLOCKED : ZONE_ALLOWED, tooltip: z.kind === 'blocked' ? 'Здесь нельзя поставить C.A.M.P.' : null };
+		if (id === 'camp') {
+			if (z.kind === 'blocked') return { rings: z.rings, color: ZONE_BLOCKED, tooltip: 'Здесь нельзя поставить C.A.M.P.' };
+			if (z.kind === 'near') return { rings: z.rings, color: ZONE_NEAR_BLOCKED, tooltip: 'Здесь нельзя поставить C.A.M.P.: ее граница заденет запретную зону' };
+			return { rings: z.rings, color: ZONE_ALLOWED, tooltip: null };
+		}
 		if (id === 'nuke-zones') {
 			if (z.kind === 'protected')
 				return { rings: z.rings, color: ZONE_NUKE_PROTECTED, tooltip: 'Защищенная зона: сюда нельзя нанести ядерный удар' };
@@ -244,6 +247,16 @@ const zones = computed((): F76MapZone[] => activeLayers.value
 			return { rings: z.rings, color: ZONE_WATER, tooltip: region ? `Рыбалка: рыба региона «${region}»` : 'Рыбалка' };
 		return { rings: z.rings, color: regionZoneColor(z.kind, regionIndex.value.get(z.kind) ?? 0), tooltip: region ?? null };
 	})));
+
+// Water of the found fish, over the layers
+const zones = computed((): F76MapZone[] => [
+	...layerZones.value,
+	...activeFinds.value.flatMap((_, i) => {
+		const data = findFishData(i);
+		const color = fishZoneColor(fishPosition(i));
+		return data ? data.zones.map(z => ({ rings: z.rings, color, tooltip: `Клюет: ${data.fish.nameRu}` })) : [];
+	}),
+]);
 
 // Items: the catalog is only needed to search, so it loads with the first search
 const { data: catalog, isPending: isCatalogPending } = useFetchMapItemCatalog(computed(() => query.value !== ''));
@@ -271,19 +284,38 @@ const componentResults = computed(() => query.value
 	: []);
 watch(query, () => { showAllItemResults.value = false; });
 
+const fishResults = computed(() => query.value && catalog.value
+	? catalog.value.fish.filter(f => normalize(f.nameRu).includes(query.value) || normalize(f.nameEn).includes(query.value))
+	: []);
+
 const componentName = (id: string) => components.value.find(c => c.formId === id)?.nameRu ?? '';
 
-// What the panel shows for a find: its name and how many points it has on the map
-const finds = computed(() => activeFinds.value.map((key, i) => {
+const findPointsData = (i: number) => {
 	const data = findQueries.value[i]?.data;
+	return data && 'points' in data ? data : null;
+};
+const fishPosition = (i: number) => activeFinds.value.slice(0, i).filter(key => key.startsWith('f-')).length;
+const findFishData = (i: number): F76MapFishZones | null => {
+	const data = findQueries.value[i]?.data;
+	return data && 'zones' in data ? data : null;
+};
+
+// What the panel shows for a find: its name and how many points it has on the map (a fish has water, not points)
+const finds = computed(() => activeFinds.value.map((key, i) => {
+	const data: F76MapItemPoints | null = findPointsData(i);
 	const id = key.slice(2);
 	const isComponent = key.startsWith('c-');
+	const isFish = key.startsWith('f-');
 	const name = isComponent
 		? componentName(id)
-		: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
+		: isFish
+			? findFishData(i)?.fish.nameRu ?? catalog.value?.fish.find(f => f.formId === id)?.nameRu ?? '…'
+			: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
 	const count = data ? data.points.reduce((sum, p) => sum + p[4], 0) : null;
-	return { key, name, isComponent, count, color: POINT_COLORS[itemColorIndex(i)] };
+	const color = isFish ? FISH_COLORS[fishPosition(i) % FISH_COLORS.length] : POINT_COLORS[itemColorIndex(i)];
+	return { key, name, isComponent, isFish, count, color };
 }));
+const isFishFound = computed(() => finds.value.some(f => f.isFish));
 
 // Finds from the search: ores and junk components have their own toggles in the panel
 const searchFinds = computed(() => finds.value.filter(f => !f.isComponent && !ores.value.some(o => `i-${o.id}` === f.key)));
@@ -293,7 +325,24 @@ const activeJunk = computed(() => activeFinds.value.filter(key => key.startsWith
 const activeCount = computed(() => activeLayers.value.length + activeFinds.value.length);
 
 const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key, i) => {
-	const data = findQueries.value[i]?.data;
+	const fish = findFishData(i);
+	if (fish) return fish.places.map((p, j) => ({
+		id: `${key}-${j}`,
+		name: fish.fish.nameRu,
+		group: null,
+		placeNameRu: p.placeNameRu,
+		inside: true,
+		count: 1,
+		regionFormId: null,
+		mapX: p.mapX,
+		mapY: p.mapY,
+		isPts: fish.fish.isPts,
+		formId: null,
+		colorIndex: fishPointColor(fishPosition(i)),
+		layerId: null,
+		collected: false,
+	}));
+	const data = findPointsData(i);
 	if (!data) return [];
 	const group = key.startsWith('c-') ? componentName(key.slice(2)) : null;
 	const colorIndex = itemColorIndex(i);
@@ -395,11 +444,27 @@ const toggleLayer = (id: string) => {
 	updateQuery();
 };
 
+// A fish just turned on: once its water loads, a small area (a local legend) is flown to, it is hard to spot otherwise
+let fishToFly: string | null = null;
+watch(findQueries, () => {
+	const i = fishToFly ? activeFinds.value.indexOf(fishToFly) : -1;
+	const data = i < 0 ? null : findFishData(i);
+	if (!data) return;
+	fishToFly = null;
+	const xs = [...data.zones.flatMap(z => z.rings[0]!.filter((_, j) => j % 2 === 0)), ...data.places.map(p => p.mapX)];
+	const ys = [...data.zones.flatMap(z => z.rings[0]!.filter((_, j) => j % 2 === 1)), ...data.places.map(p => p.mapY)];
+	if (!xs.length || Math.max(...xs) - Math.min(...xs) > 400 || Math.max(...ys) - Math.min(...ys) > 400) return;
+	canvas.value?.flyTo({ mapX: (Math.min(...xs) + Math.max(...xs)) / 2, mapY: (Math.min(...ys) + Math.max(...ys)) / 2 });
+	isPanelOpen.value = false;
+});
+
 // A new find past the color count pushes out the oldest one
 const toggleFind = (key: string) => {
-	activeFinds.value = activeFinds.value.includes(key)
-		? activeFinds.value.filter(k => k !== key)
-		: [...activeFinds.value, key].slice(-MAX_FINDS);
+	const adding = !activeFinds.value.includes(key);
+	activeFinds.value = adding
+		? [...activeFinds.value, key].slice(-MAX_FINDS)
+		: activeFinds.value.filter(k => k !== key);
+	fishToFly = adding && key.startsWith('f-') ? key : null;
 	updateQuery();
 };
 
@@ -411,7 +476,7 @@ const resetLayers = () => {
 
 const findColor = (key: string) => {
 	const i = activeFinds.value.indexOf(key);
-	return i < 0 ? null : POINT_COLORS[itemColorIndex(i)];
+	return i < 0 ? null : finds.value[i]!.color;
 };
 
 const setStyle = (style: F76MapStyle) => {
@@ -430,16 +495,18 @@ const toggleLabels = () => {
 	updateQuery();
 };
 
-// Enter takes the typed coordinates, else the first result: a resource, then an item, then a location
+// Enter takes the typed coordinates, else the first result: a resource, a fish, an item, then a location
 const onSearchEnter = () => {
 	if (typedCoordinates.value?.onMap) {
 		showCoordinates(typedCoordinates.value);
 		return;
 	}
 	const component = componentResults.value[0];
+	const fish = fishResults.value[0];
 	const item = itemResults.value[0];
 	const first = listMarkers.value[0];
 	if (component) toggleFind(`c-${component.formId}`);
+	else if (fish) toggleFind(`f-${fish.formId}`);
 	else if (item) toggleFind(`i-${item.id}`);
 	else if (first) selectMarker(first.formId, true);
 };
@@ -462,7 +529,7 @@ const applyPendingQuery = () => {
 		if (typeof layerParam === 'string')
 			activeLayers.value = layerParam.split(',').filter(id => layers.value.some(l => l.id === id));
 		if (typeof find === 'string')
-			activeFinds.value = find.split(',').filter(key => /^[ic]-[0-9a-f]{8}$/.test(key)).slice(-MAX_FINDS);
+			activeFinds.value = find.split(',').filter(key => /^[icf]-[0-9a-f]{8}$/.test(key)).slice(-MAX_FINDS);
 	}
 	if (pendingSelect && (locations.value.some(l => l.formId === pendingSelect) || points.value.some(o => o.id === pendingSelect))) {
 		selectedId.value = pendingSelect;
@@ -610,7 +677,7 @@ useHead(headInput);
 					<section class="map-group">
 						<h2 class="map-group-title">
 							Предметы
-							<span v-if="catalog" class="map-group-count">{{ componentResults.length + itemResults.length }}</span>
+							<span v-if="catalog" class="map-group-count">{{ componentResults.length + fishResults.length + itemResults.length }}</span>
 						</h2>
 
 						<ul class="map-list">
@@ -621,6 +688,19 @@ useHead(headInput);
 										{{ c.nameRu }}
 										<span class="map-list-sub">Ресурс: весь хлам, из которого он разбирается</span>
 									</span>
+								</button>
+							</li>
+						</ul>
+
+						<ul class="map-list">
+							<li v-for="f in fishResults" :key="f.formId">
+								<button type="button" class="map-list-item" :aria-pressed="!!findColor(`f-${f.formId}`)" @click="toggleFind(`f-${f.formId}`)">
+									<span class="map-mark" :class="{ off: !findColor(`f-${f.formId}`) }" :style="{ background: findColor(`f-${f.formId}`) ?? undefined }"></span>
+									<span class="map-list-name">
+										{{ f.nameRu }}
+										<span class="map-list-sub">Рыба: вода, где она клюет</span>
+									</span>
+									<span v-if="f.isPts" class="map-pts">PTS</span>
 								</button>
 							</li>
 						</ul>
@@ -647,7 +727,7 @@ useHead(headInput);
 							<li v-if="itemResults.length > visibleItemResults.length">
 								<button type="button" class="map-list-more" @click="showAllItemResults = true">Показать еще {{ itemResults.length - visibleItemResults.length }}</button>
 							</li>
-							<li v-if="catalog && !itemResults.length && !componentResults.length" class="map-list-empty">Предметов не найдено</li>
+							<li v-if="catalog && !itemResults.length && !componentResults.length && !fishResults.length" class="map-list-empty">Предметов не найдено</li>
 						</ul>
 					</section>
 				</template>
@@ -678,8 +758,9 @@ useHead(headInput);
 							</button>
 						</div>
 						<p v-if="activeLayers.includes('camp')" class="map-hint">
-							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_ALLOWED]![1] }"></span> можно установить C.A.M.P.,
-							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_BLOCKED]![1] }"></span> нельзя.
+							<span class="map-legend" :style="{ background: ZONE_ALLOWED_LEGEND }"></span> можно установить C.A.M.P.,
+							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_BLOCKED]![1] }"></span> нельзя,
+							<span class="map-legend" :style="{ background: ZONE_COLORS[ZONE_NEAR_BLOCKED]![1] }"></span> нельзя: граница C.A.M.P. заденет запретную зону.
 						</p>
 						<p v-if="activeLayers.includes('fishing')" class="map-hint">
 							Вода, где под поплавком хватает глубины. Рыба зависит от региона: он в подсказке при наведении.
@@ -706,6 +787,9 @@ useHead(headInput);
 								<span class="map-toggle-count">{{ f.count ?? '' }}</span>
 							</button>
 						</div>
+						<p v-if="isFishFound" class="map-hint">
+							Рыба — вода, где она может клюнуть. Погода, наживка и сезон не учитываются: местные легенды и сезонные рыбы клюют только в свое время.
+						</p>
 					</section>
 
 					<section v-if="pointLayers.length" class="map-group">

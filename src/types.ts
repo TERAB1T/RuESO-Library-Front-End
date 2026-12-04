@@ -798,7 +798,8 @@ export interface F76MapObject {
 
 // An area of a zone layer: the outer ring and its holes, each in map pixels: x0, y0, x1, y1, … Areas never overlap.
 export interface F76MapZoneData {
-	// C.A.M.P. zones: 'allowed' — the game doesn't forbid a camp here, 'blocked' — it does
+	// C.A.M.P. zones: 'allowed' — a C.A.M.P. can stand here, 'blocked' — a no-build zone, 'near' — around one, where
+	// the C.A.M.P.'s own radius would reach into it
 	kind: string;
 	rings: number[][];
 }
@@ -825,9 +826,33 @@ export interface F76MapItem {
 	components: number[];
 }
 
+export interface F76MapFish {
+	formId: string;
+	nameEn: string;
+	nameRu: string;
+	isPts: boolean;
+}
+
 export interface F76MapItemCatalog {
 	components: F76MapComponent[];
 	items: F76MapItem[];
+	fish: F76MapFish[];
+}
+
+// Interior where the fish bites; the point is its entrance
+export interface F76MapFishPlace {
+	placeFormId: string | null;
+	placeNameRu: string | null;
+	mapX: number;
+	mapY: number;
+}
+
+// Water where the fish can bite; weather, bait and season are not counted.
+// places: only for fish that bite nowhere outdoors
+export interface F76MapFishZones {
+	fish: F76MapFish;
+	zones: F76MapZoneData[];
+	places: F76MapFishPlace[];
 }
 
 // Point: [mapX, mapY, itemIndex, placeIndex (-1 — wilderness), count, inside (0/1), isPts (0/1)]
