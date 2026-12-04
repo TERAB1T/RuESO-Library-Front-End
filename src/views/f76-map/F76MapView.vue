@@ -6,7 +6,7 @@ import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapMarkerArea, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, fishMonth, fishName, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -312,7 +312,7 @@ const zones = computed((): F76MapZone[] => [
 	...activeFinds.value.flatMap((_, i) => {
 		const data = findFishData(i);
 		const color = fishZoneColor(fishPosition(i));
-		return data ? data.zones.map(z => ({ rings: z.rings, color, tooltip: `Клюет: ${data.fish.nameRu}` })) : [];
+		return data ? fishZones(data).map(z => ({ rings: z.rings, color, tooltip: `Клюет: ${fishName(data.fish)}` })) : [];
 	}),
 	...(selected.value && markerArea.value ? markerArea.value.zones.map(z => ({ rings: z.rings, color: ZONE_LOCATION, tooltip: null })) : []),
 ]);
@@ -358,7 +358,23 @@ const findFishData = (i: number): F76MapFishZones | null => {
 	const data = findQueries.value[i]?.data;
 	return data && 'zones' in data ? data : null;
 };
+// Set on the client only: the SSR cache would freeze the month
+const currentFishMonth = ref<number | null>(null);
+// A fish biting in several months (the Gold Axolotl) shows only this month's water
+const fishZones = (data: F76MapFishZones) => {
+	if (data.months.length < 2) return data.zones;
+	const areas = new Set(data.months.find(m => m.month === currentFishMonth.value)?.areas);
+	return data.zones.filter(z => areas.has(z.kind));
+};
+const monthAxolotlKey = computed(() => {
+	const fish = mapData.value?.monthFish.find(f => f.month === currentFishMonth.value);
+	return fish ? `f-${fish.formId}` : null;
+});
 
+const fishNameById = (i: number, id: string) => {
+	const fish = findFishData(i)?.fish ?? catalog.value?.fish.find(f => f.formId === id);
+	return fish ? fishName(fish) : '…';
+};
 // What the panel shows for a find: its name and how many points it has on the map (a fish has water, not points)
 const finds = computed(() => activeFinds.value.map((key, i) => {
 	const data: F76MapItemPoints | null = findPointsData(i);
@@ -368,7 +384,7 @@ const finds = computed(() => activeFinds.value.map((key, i) => {
 	const name = isComponent
 		? componentName(id)
 		: isFish
-			? findFishData(i)?.fish.nameRu ?? catalog.value?.fish.find(f => f.formId === id)?.nameRu ?? '…'
+			? fishNameById(i, id)
 			: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
 	const count = data ? data.points.reduce((sum, p) => sum + p[4], 0) : null;
 	const color = isFish ? FISH_COLORS[fishPosition(i) % FISH_COLORS.length]! : POINT_COLORS[itemColorIndex(i)]!;
@@ -408,7 +424,8 @@ const isLegendOpen = ref(true);
 
 // Finds from the search: ores and junk components have their own toggles in the panel
 const searchFinds = computed(() => finds.value.filter(f => !f.isComponent && !ores.value.some(o => `i-${o.id}` === f.key)));
-const activeObjects = computed(() => pointLayers.value.filter(l => activeLayers.value.includes(l.id)).length);
+const activeObjects = computed(() => pointLayers.value.filter(l => activeLayers.value.includes(l.id)).length
+	+ (monthAxolotlKey.value && activeFinds.value.includes(monthAxolotlKey.value) ? 1 : 0));
 const activeOres = computed(() => ores.value.filter(o => activeFinds.value.includes(`i-${o.id}`)).length);
 const activeJunk = computed(() => activeFinds.value.filter(key => key.startsWith('c-')).length);
 const activeCount = computed(() => activeLayers.value.length + activeFinds.value.length);
@@ -417,7 +434,7 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 	const fish = findFishData(i);
 	if (fish) return fish.places.map((p, j) => ({
 		id: `${key}-${j}`,
-		name: fish.fish.nameRu,
+		name: fishName(fish.fish),
 		group: null,
 		placeNameRu: p.placeNameRu,
 		inside: true,
@@ -549,8 +566,8 @@ watch(findQueries, () => {
 	const data = i < 0 ? null : findFishData(i);
 	if (!data) return;
 	fishToFly = null;
-	const xs = [...data.zones.flatMap(z => z.rings[0]!.filter((_, j) => j % 2 === 0)), ...data.places.map(p => p.mapX)];
-	const ys = [...data.zones.flatMap(z => z.rings[0]!.filter((_, j) => j % 2 === 1)), ...data.places.map(p => p.mapY)];
+	const xs = [...fishZones(data).flatMap(z => z.rings[0]!.filter((_, j) => j % 2 === 0)), ...data.places.map(p => p.mapX)];
+	const ys = [...fishZones(data).flatMap(z => z.rings[0]!.filter((_, j) => j % 2 === 1)), ...data.places.map(p => p.mapY)];
 	if (!xs.length || Math.max(...xs) - Math.min(...xs) > 400 || Math.max(...ys) - Math.min(...ys) > 400) return;
 	canvas.value?.flyTo({ mapX: (Math.min(...xs) + Math.max(...xs)) / 2, mapY: (Math.min(...ys) + Math.max(...ys)) / 2 });
 	isPanelOpen.value = false;
@@ -652,6 +669,7 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
 	onMobileChange();
+	currentFishMonth.value = fishMonth(Date.now());
 	// Open, it covers half of a phone's map
 	isLegendOpen.value = !isMobile.value;
 	loadCollected();
@@ -785,8 +803,8 @@ useHead(headInput);
 								<button type="button" class="map-list-item" :aria-pressed="!!findColor(`f-${f.formId}`)" @click="toggleFind(`f-${f.formId}`)">
 									<span class="map-mark" :class="{ off: !findColor(`f-${f.formId}`) }" :style="{ background: findColor(`f-${f.formId}`) ?? undefined }"></span>
 									<span class="map-list-name">
-										{{ f.nameRu }}
-										<span class="map-list-sub">Рыба: вода, где она клюет</span>
+										{{ fishName(f) }}
+										<span class="map-list-sub">{{ f.months.length > 1 ? 'Рыба: клюет там же, где аксолотль месяца' : 'Рыба: вода, где она клюет' }}</span>
 									</span>
 									<span v-if="f.isPts" class="map-pts">PTS</span>
 								</button>
@@ -932,6 +950,10 @@ useHead(headInput);
 								<span class="map-mark" :style="{ background: layerColor(l.id) }"></span>
 								<span class="map-toggle-name">{{ l.nameRu }}<span v-if="l.isPts" class="map-pts">PTS</span></span>
 								<span class="map-toggle-count">{{ collectedCount(l.id) ? `${collectedCount(l.id)} / ${l.count}` : l.count }}</span>
+							</button>
+							<button v-if="monthAxolotlKey" type="button" class="map-toggle" :aria-pressed="!!findColor(monthAxolotlKey)" @click="toggleFind(monthAxolotlKey)">
+								<span class="map-mark" :style="{ background: findColor(monthAxolotlKey) ?? undefined }"></span>
+								<span class="map-toggle-name">Аксолотль месяца</span>
 							</button>
 						</div>
 						<p v-if="isObjectsOpen" class="map-hint">Нажмите на точку на карте, чтобы отметить ее собранной.</p>

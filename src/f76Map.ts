@@ -106,6 +106,33 @@ const ZONE_REGION_COUNT = 8;
 const ZONE_FISH_FIRST = ZONE_REGION_FIRST + ZONE_REGION_COUNT;
 // position: among the found fish only
 export const fishZoneColor = (position: number) => ZONE_FISH_FIRST + position % FISH_COLORS.length;
+
+const MONTH_NAMES = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+export const monthName = (month: number) => MONTH_NAMES[month - 1]!;
+
+// A fish that bites in one month (an axolotl) carries the month in its name
+export const fishName = (fish: { nameRu: string; months: number[] }) =>
+	fish.months.length === 1 ? `${fish.nameRu} (${monthName(fish.months[0]!)})` : fish.nameRu;
+
+// 12:00 in New York that day: 17:00 UTC under EST, 16:00 under EDT
+const newYorkNoon = (year: number, month: number, day: number) => {
+	const est = Date.UTC(year, month, day, 17);
+	const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' }).format(est));
+	return est - (hour - 12) * 3_600_000;
+};
+
+// The game's fishing month (1–12) starts with the weekly reset on the first Tuesday, 12:00 New York time
+export const fishMonth = (now: number) => {
+	const date = new Date(now);
+	let year = date.getUTCFullYear();
+	let month = date.getUTCMonth();
+	const firstTuesday = (y: number, m: number) => 1 + (9 - new Date(Date.UTC(y, m, 1)).getUTCDay()) % 7;
+	if (now < newYorkNoon(year, month, firstTuesday(year, month))) {
+		month = (month + 11) % 12;
+		if (month === 11) year--;
+	}
+	return month + 1;
+};
 export const ZONE_NEAR_BLOCKED = ZONE_FISH_FIRST + FISH_COLORS.length;
 export const ZONE_LOCATION = ZONE_NEAR_BLOCKED + 1;
 export const ZONE_ALLOWED_LEGEND = 'rgba(70, 200, 90, 0.7)';

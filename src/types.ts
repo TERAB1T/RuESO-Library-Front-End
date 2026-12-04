@@ -833,6 +833,14 @@ export interface F76MapFish {
 	nameEn: string;
 	nameRu: string;
 	isPts: boolean;
+	// Months (1–12) it bites in; empty: every month
+	months: number[];
+}
+
+// Water pieces (zone kinds) where the fish bites in this month
+export interface F76MapFishMonth {
+	month: number;
+	areas: string[];
 }
 
 export interface F76MapItemCatalog {
@@ -855,6 +863,8 @@ export interface F76MapFishZones {
 	fish: F76MapFish;
 	zones: F76MapZoneData[];
 	places: F76MapFishPlace[];
+	// Only for fish that bite not every month: the Gold Axolotl's water moves with the month
+	months: F76MapFishMonth[];
 }
 
 // The location's outer cells: where the game counts you as being in it. Empty for markers without a location.
@@ -876,6 +886,8 @@ export interface F76MapData {
 	// Resources to look for without the item catalog: junk components and ore veins
 	components: F76MapComponent[];
 	ores: F76MapItemSummary[];
+	// Fish that bite in a single month (axolotls)
+	monthFish: { month: number; formId: string }[];
 }
 
 export interface F76MapItemSummary {
