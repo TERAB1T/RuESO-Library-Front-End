@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // 3D view of one FO76 scene. Client-only: three.js touches WebGL on mount. On a page, load it
 // through F76SceneWidget, which shows a poster and imports this component on demand.
-import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue';
 import type { BenchResult } from '@/f76scene/bench';
 import type { BackdropColors } from '@/f76scene/backdrop';
 import { buildScene, type BuiltScene } from '@/f76scene/build';
-import { dimensionCorners, drawDimensions, measureBox, type Dimension } from '@/f76scene/dimensions';
+import { CAMP_AREA_M, dimensionCorners, drawDimensions, formatLength, measureBox, type Dimension, type LengthUnit } from '@/f76scene/dimensions';
 import type { TextureQuality } from '@/f76scene/packed';
 import type { SceneSource } from '@/f76scene/source';
 import { Fo76Viewer, loadMannequin, loadStudioAssets, type StudioAssets, type StudioUrls } from '@/f76scene/studio';
@@ -75,6 +75,26 @@ const scaleShown = ref(false);
 const scaleLoading = ref(false);
 const dimsShown = ref(false);
 const dims = shallowRef<Dimension[]>([]);
+const LENGTH_UNITS: { value: LengthUnit; label: string }[] = [
+	{ value: 'm', label: 'Метры' },
+	{ value: 'foundation', label: 'Фундаменты' },
+	{ value: 'game', label: 'Игровые единицы' },
+];
+// the visitor's choice, for every model
+const LENGTH_UNIT_KEY = 'f76scene.lengthUnit';
+const UNITS_COLLAPSED_KEY = 'f76scene.unitsCollapsed';
+// on a phone collapsed until the visitor opens it: the dimensions alone are what most look for
+const unitsCollapsed = ref(true);
+const unitsFolded = computed(() => narrow.value && unitsCollapsed.value);
+const lengthUnit = ref<LengthUnit>('m');
+const unitsName = useId();
+// every unit at once: the conversion in front of the eyes ("фунд.", "ед." keep it to one line)
+const CAMP_AREA = LENGTH_UNITS.map((u) => formatLength(CAMP_AREA_M, u.value, true)).join(' / ');
+/** narrower than this, the units panel moves above the buttons (the @container rule in the styles) */
+const NARROW_PX = 440;
+const corner = ref<HTMLDivElement>();
+/** the @container layout: units above the buttons, and only there they fold (a computer has the room) */
+const narrow = ref(false);
 let mannequin: Promise<BufferGeometry> | null = null;
 
 const urls = (): StudioUrls => props.studio;
@@ -231,18 +251,51 @@ function updateDims() {
 	const v = viewer.value;
 	const el = host.value;
 	const box = v?.scene3d?.box;
-	dims.value = dimsShown.value && v && el && box ? measureBox(box, v.camera, el.clientWidth, el.clientHeight) : [];
+	dims.value = dimsShown.value && v && el && box ? measureBox(box, v.camera, el.clientWidth, el.clientHeight, lengthUnit.value) : [];
 }
 // framing() fits the model alone: the lines stand off it and ran out of the view or under the bar
 function fitDims() {
 	const v = viewer.value;
 	const box = v?.scene3d?.box;
 	if (!v || !box || !dimsShown.value) return;
-	v.fitTo(dimensionCorners(box), { top: props.quality ? 56 : 16, right: 16, bottom: 62, left: 16 });
+	// narrow, the units panel sits above the buttons (the @container rule): clear of it, at whatever height it wrapped to
+	const el = host.value;
+	const top = props.quality ? 56 : 16;
+	let bottom = el && corner.value && narrow.value ? el.clientHeight - corner.value.offsetTop + 16 : 62;
+	// a small phone with the panel open: fitTo gives up below a fifth of the height, so the model goes under the panel
+	if (el) bottom = Math.min(bottom, el.clientHeight * 0.75 - top);
+	v.fitTo(dimensionCorners(box), { top, right: 16, bottom, left: 16 });
 }
-function toggleDims() {
+// the panel moved above the buttons or back
+watch(narrow, async () => {
+	await nextTick();
+	fitDims();
+});
+watch(lengthUnit, (u) => {
+	updateDims();
+	try {
+		localStorage.setItem(LENGTH_UNIT_KEY, u);
+	} catch {
+		// private mode or storage off: the choice lasts for this model only
+	}
+});
+const unitLabel = computed(() => LENGTH_UNITS.find((u) => u.value === lengthUnit.value)!.label);
+async function toggleUnits() {
+	unitsCollapsed.value = !unitsCollapsed.value;
+	try {
+		localStorage.setItem(UNITS_COLLAPSED_KEY, unitsCollapsed.value ? '1' : '0');
+	} catch {
+		// storage off: for this model only
+	}
+	// the model is fitted above the panel (narrow only, where it folds): its height just changed
+	await nextTick();
+	fitDims();
+}
+async function toggleDims() {
 	dimsShown.value = !dimsShown.value;
 	updateDims();
+	// the units panel has to be on the page to be measured
+	await nextTick();
 	fitDims();
 }
 function resetView() {
@@ -314,6 +367,13 @@ function onButtonClick(e: MouseEvent) {
 let mounted = false;
 onMounted(() => {
 	mounted = true;
+	try {
+		const u = localStorage.getItem(LENGTH_UNIT_KEY);
+		if (LENGTH_UNITS.some((x) => x.value === u)) lengthUnit.value = u as LengthUnit;
+		unitsCollapsed.value = localStorage.getItem(UNITS_COLLAPSED_KEY) !== '0';
+	} catch {
+		// storage off: metres
+	}
 	void initTooltips();
 	host.value?.addEventListener('click', onButtonClick, true);
 	if (!hasWebGL2()) {
@@ -376,7 +436,13 @@ async function init() {
 		v.setSize(el.clientWidth || 1, el.clientHeight || 1, dpr ?? (fine ? Math.max(window.devicePixelRatio || 1, 2) : undefined));
 	fitTo = fit;
 	fit();
-	resizeObserver = new ResizeObserver(() => fit());
+	// unrounded, as the @container rule sees it: clientWidth rounded 439.6 up to 440
+	const isNarrow = () => el.getBoundingClientRect().width < NARROW_PX;
+	narrow.value = isNarrow();
+	resizeObserver = new ResizeObserver(() => {
+		fit();
+		narrow.value = isNarrow();
+	});
 	resizeObserver.observe(el);
 	visObserver = new IntersectionObserver((entries) => {
 		onScreen = entries.some((e) => e.isIntersecting);
@@ -460,8 +526,31 @@ defineExpose({
 		</div>
 		<Transition name="fo76-viewer-fade">
 		</Transition>
-		<!-- the page's own overlay (controls legend); inside the host so it stays in full screen -->
-		<slot v-if="status === 'ready'" name="overlay" />
+		<div v-if="status === 'ready'" ref="corner" class="fo76-viewer__corner" :class="{ 'fo76-viewer__corner--units': dimsShown }">
+			<div v-if="dimsShown" class="fo76-viewer__units">
+				<button v-if="narrow" type="button" class="fo76-viewer__units-title" :aria-expanded="!unitsCollapsed" :aria-controls="unitsFolded ? undefined : unitsName + '-body'" @click="toggleUnits">
+					<span :id="unitsName + '-title'">Единицы измерения<template v-if="unitsFolded">: {{ unitLabel.toLowerCase() }}</template></span>
+					<svg viewBox="0 0 12 12" aria-hidden="true" :class="{ 'fo76-viewer__units-chevron--up': unitsCollapsed }">
+						<path d="M3 4.5 6 7.5 9 4.5" />
+					</svg>
+				</button>
+				<div v-else :id="unitsName + '-title'" class="fo76-viewer__units-title">Единицы измерения</div>
+				<div v-if="!unitsFolded" :id="unitsName + '-body'">
+					<div class="fo76-viewer__units-options" role="radiogroup" :aria-labelledby="unitsName + '-title'">
+						<label v-for="u in LENGTH_UNITS" :key="u.value">
+							<input v-model="lengthUnit" type="radio" :name="unitsName" :value="u.value" />
+							{{ u.label }}
+						</label>
+					</div>
+					<div class="fo76-viewer__units-camp">
+						Размер области C.A.M.P.: <br />
+						<span>{{ CAMP_AREA }}</span>
+					</div>
+				</div>
+			</div>
+			<!-- the page's own overlay (controls legend); inside the host so it stays in full screen -->
+			<slot name="overlay" />
+		</div>
 		<div
 			v-if="quality && buttons && (status === 'ready' || (status === 'loading' && hasScene))"
 			class="fo76-viewer__quality"
@@ -542,6 +631,7 @@ defineExpose({
 
 <style scoped>
 .fo76-viewer {
+	container-type: inline-size;
 	position: relative;
 	width: 100%;
 	height: 100%;
@@ -682,6 +772,110 @@ defineExpose({
 .fo76-viewer__button--on {
 	background: rgba(0, 0, 0, 0.6);
 	color: var(--fo76-viewer-accent, #e0b44c);
+}
+.fo76-viewer__corner {
+	position: absolute;
+	left: 14px;
+	bottom: 14px;
+	display: flex;
+	flex-direction: column;
+	/* the units panel and the legend under it, one width */
+	align-items: stretch;
+	gap: 8px;
+	pointer-events: none;
+}
+/* in the dark glass of the legend under it */
+.fo76-viewer__units {
+	padding: 8px 10px;
+	border-radius: 6px;
+	background: rgba(0, 0, 0, 0.35);
+	color: #ddd;
+	font-size: 0.75rem;
+	line-height: 1;
+	pointer-events: auto;
+	user-select: none;
+}
+.fo76-viewer__units-title {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	width: 100%;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: #fff;
+	font: inherit;
+	font-weight: 600;
+	line-height: inherit;
+	text-align: left;
+}
+button.fo76-viewer__units-title {
+	cursor: pointer;
+}
+.fo76-viewer__units-title:not([aria-expanded='false']) {
+	margin-bottom: 8px;
+}
+.fo76-viewer__units-title svg {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	transition: transform 0.15s;
+}
+.fo76-viewer__units-chevron--up {
+	transform: rotate(180deg);
+}
+.fo76-viewer__units-camp {
+	margin-top: 12px;
+	line-height: 1.4;
+}
+.fo76-viewer__units-camp span {
+	white-space: nowrap;
+	color: #fff;
+	font-weight: 600;
+}
+.fo76-viewer__units-options {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.fo76-viewer__units label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+/* NARROW_PX: no room beside the five buttons, so above them in one line */
+@container (width < 440px) {
+	/* from edge to edge of the buttons row, never wider; the legend alone keeps its place beside them */
+	.fo76-viewer__corner--units {
+		right: 14px;
+		bottom: 58px;
+	}
+	.fo76-viewer__units {
+		font-size: 0.6875rem;
+	}
+	.fo76-viewer__units-camp br {
+		display: none;
+	}
+	.fo76-viewer__units-options {
+		flex-direction: row;
+		flex-wrap: wrap;
+		gap: 8px 12px;
+	}
+}
+.fo76-viewer__units input {
+	width: 12px;
+	height: 12px;
+	margin: 0;
+	accent-color: var(--fo76-viewer-accent, #e0b44c);
+	cursor: pointer;
 }
 .fo76-viewer__quality {
 	position: absolute;

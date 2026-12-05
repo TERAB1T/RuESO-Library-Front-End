@@ -253,11 +253,9 @@ watch(
 	filter: blur(6px) brightness(0.6);
 }
 
-// bottom left (the buttons take the right), in the same dark glass as SD/HD; never in the way of the pointer
+// the viewer puts it bottom left (the buttons take the right), in the same dark glass as SD/HD;
+// never in the way of the pointer
 .scene-widget-controls {
-	position: absolute;
-	left: 14px;
-	bottom: 14px;
 	display: flex;
 	flex-direction: column;
 	gap: 6px;

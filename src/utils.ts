@@ -450,6 +450,8 @@ export const joinWithAnd = (arr: string[], separator?: string): string => {
  * @param forms Three forms: [1 item, 2-4 items, 5-20 items] — e.g. ['минута', 'минуты', 'минут']
  */
 export const pluralizeRu = (count: number, forms: [string, string, string]): string => {
+	// a fraction takes the genitive singular, the same word as the 2-4 form: "2,5 фундамента"
+	if (!Number.isInteger(count)) return forms[1];
 	const n = Math.abs(count) % 100;
 	const n1 = n % 10;
 

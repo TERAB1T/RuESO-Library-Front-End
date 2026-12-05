@@ -3,6 +3,8 @@
 // the lines stay outside the model while it turns. Screen coordinates in CSS pixels; the viewer
 // draws them as SVG, the snapshot onto its canvas.
 import * as THREE from 'three';
+import { pluralizeRu } from '@/utils';
+import { GAME_TO_M } from './format';
 
 export type Pt = [number, number];
 
@@ -17,14 +19,31 @@ export interface Dimension {
 	at: Pt;
 }
 
-/** Metres as on the site: "45 см" under a metre, "1,23 м" above. */
-export function formatLength(m: number) {
+export type LengthUnit = 'm' | 'foundation' | 'game';
+// a C.A.M.P. foundation is 256 units square
+const FOUNDATION_M = 256 * GAME_TO_M;
+/** across the C.A.M.P. build area: a circle of 1500 units radius */
+export const CAMP_AREA_M = 3000 * GAME_TO_M;
+
+/** Metres as on the site: "45 см" under a metre, "1,23 м" above; or foundations, or game units. */
+export function formatLength(m: number, unit: LengthUnit = 'm', short = false) {
+	if (unit === 'game') {
+		const n = Math.max(1, Math.round(m / GAME_TO_M));
+		return `${n} ${short ? 'ед.' : pluralizeRu(n, ['единица', 'единицы', 'единиц'])}`;
+	}
+	if (unit === 'foundation') {
+		const raw = m / FOUNDATION_M;
+		// rounded before the word is picked, trailing zeros dropped: a foundation is "1 фундамент", not "1,00"
+		const f = Math.max(0.01, Number(raw.toFixed(raw < 1 ? 2 : 1)));
+		return `${String(f).replace('.', ',')} ${short ? 'фунд.' : pluralizeRu(f, ['фундамент', 'фундамента', 'фундаментов'])}`;
+	}
 	if (m < 0.995) return `${Math.max(1, Math.round(m * 100))} см`;
 	return `${m.toFixed(m < 10 ? 2 : 1).replace('.', ',')} м`;
 }
 
-/** shorter on screen, the label would cover the whole line */
+/** shorter on screen, the label would cover the whole line; a long label ("6,4 фундамента") needs more */
 const MIN_PX = 72;
+const minLinePx = (label: string) => Math.max(MIN_PX, label.length * 7 + 16);
 
 /** how far the dimension lines stand off the box */
 const offset = (box: THREE.Box3) => box.getSize(new THREE.Vector3()).toArray().reduce((a, b) => Math.max(a, b)) * 0.07;
@@ -38,7 +57,7 @@ export function dimensionCorners(box: THREE.Box3): THREE.Vector3[] {
 	return out;
 }
 
-export function measureBox(box: THREE.Box3, camera: THREE.Camera, w: number, h: number): Dimension[] {
+export function measureBox(box: THREE.Box3, camera: THREE.Camera, w: number, h: number, unit: LengthUnit = 'm'): Dimension[] {
 	if (box.isEmpty()) return [];
 	const size = box.getSize(new THREE.Vector3());
 	const c = box.getCenter(new THREE.Vector3());
@@ -60,14 +79,15 @@ export function measureBox(box: THREE.Box3, camera: THREE.Camera, w: number, h: 
 		const q1 = p1.clone().addScaledVector(dir, off);
 		const a = px(q0);
 		const b = px(q1);
-		if (behind || Math.hypot(b[0] - a[0], b[1] - a[1]) < MIN_PX) return;
+		const label = formatLength(length, unit);
+		if (behind || Math.hypot(b[0] - a[0], b[1] - a[1]) < minLinePx(label)) return;
 		const ext: [Pt, Pt][] = [
 			[px(p0.clone().addScaledVector(dir, off * 0.25)), px(p0.clone().addScaledVector(dir, off * 1.25))],
 			[px(p1.clone().addScaledVector(dir, off * 0.25)), px(p1.clone().addScaledVector(dir, off * 1.25))],
 		];
 		if (behind) return;
 		// as on a drawing: the label breaks the line in its middle
-		out.push({ a, b, ext, label: formatLength(length), at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] });
+		out.push({ a, b, ext, label, at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] });
 	};
 	const lower = (e: [THREE.Vector3, THREE.Vector3]) => px(e[0])[1] + px(e[1])[1];
 	const midX = (e: [THREE.Vector3, THREE.Vector3]) => px(e[0])[0] + px(e[1])[0];
