@@ -18,11 +18,17 @@ export interface BenchCase {
 	/** GPU time of one frame (EXT_disjoint_timer_query_webgl2), null where the browser hides it */
 	gpuMs: number | null;
 	buffer: string;
+	/** 'авто' cases: the MOTION_LEVELS step (adaptive.ts) the governor held at the end */
+	level?: number;
+	/** 'авто' cases: step changes while measuring (tries up that failed show here) */
+	switches?: number;
 }
 export interface BenchResult {
 	done: boolean;
 	userAgent: string;
 	refreshMs: number;
+	/** ?stress=N: the scene pass drawn N times a frame, a GPU N times slower (roughly) */
+	stress: number;
 	cases: BenchCase[];
 	/** ?bench3d=adb: the script is to drag with real touches while this is set */
 	dragging?: boolean;
@@ -43,7 +49,9 @@ const MEASURE_MS = 4000;
 // that stutters. 'drag' turns the model with a finger instead of auto-rotation: real touches when
 // scripts/bench-3d.ts drives the page (?bench3d=adb), synthetic pointer events otherwise.
 const CLOSE = 0.45;
-type Setup = { name: string; close: boolean; drag?: boolean; ao?: false; shadows?: false; noMsaa?: true; dpr?: number };
+// 'auto': the governor picks the level, from full quality, as a visitor's first model would start
+// level: a fixed MOTION_LEVELS step (adaptive.ts), to see what each one costs
+type Setup = { name: string; close: boolean; drag?: boolean; auto?: true; level?: number; ao?: false; shadows?: false; noMsaa?: true; dpr?: number };
 const CASES: Setup[] = [
 	{ name: 'обзор', close: false },
 	{ name: 'крупно', close: true },
@@ -52,7 +60,15 @@ const CASES: Setup[] = [
 	{ name: 'крупно без теней', close: true, shadows: false },
 	{ name: 'крупно без MSAA', close: true, noMsaa: true },
 	{ name: 'крупно, DPR ×1', close: true, dpr: 1 },
+	{ name: 'крупно, ступень 1', close: true, level: 1 },
+	{ name: 'крупно, ступень 3', close: true, level: 3 },
+	{ name: 'крупно, ступень 6', close: true, level: 6 },
+	{ name: 'авто, обзор', close: false, auto: true },
+	{ name: 'авто, крупно', close: true, auto: true },
+	{ name: 'авто, крупно, пальцем', close: true, drag: true, auto: true },
 ];
+// long enough for the governor to step down from full quality
+const AUTO_WARMUP_MS = 4000;
 
 /** Back-and-forth horizontal drags with synthetic pointer events until stop() (OrbitControls listens to pointers). */
 function syntheticDrag(canvas: HTMLCanvasElement) {
@@ -91,10 +107,10 @@ function gpuTimer(v: Fo76Viewer) {
 	const pending: WebGLQuery[] = [];
 	let samples: number[] = [];
 	if (ext) {
-		v.render = function (this: Fo76Viewer) {
+		v.render = function (this: Fo76Viewer, motion?: boolean) {
 			const q = gl.createQuery()!;
 			gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
-			original.call(this);
+			original.call(this, motion);
 			gl.endQuery(ext.TIME_ELAPSED_EXT);
 			pending.push(q);
 		};
@@ -145,16 +161,23 @@ export async function runBench(
 	fit: (dpr?: number) => void,
 	onProgress: (r: BenchResult) => void,
 ): Promise<BenchResult> {
-	const result: BenchResult = { done: false, userAgent: navigator.userAgent, refreshMs: 0, cases: [] };
-	const external = new URLSearchParams(location.search).get('bench3d') === 'adb';
+	const params = new URLSearchParams(location.search);
+	const stress = Math.max(1, Math.round(Number(params.get('stress')) || 1));
+	const result: BenchResult = { done: false, userAgent: navigator.userAgent, refreshMs: 0, stress, cases: [] };
+	const external = params.get('bench3d') === 'adb';
 	window.__f76bench = result;
-	const saved = { ao: v.ambientOcclusion, shadows: v.shadows, msaa: v.msaa, autoRotate: v.autoRotate, speed: v.controls.autoRotateSpeed, view: v.getView() };
+	const saved = { ao: v.ambientOcclusion, shadows: v.shadows, msaa: v.msaa, autoRotate: v.autoRotate, speed: v.controls.autoRotateSpeed, view: v.getView(), level: v.motion.level };
 	const timer = gpuTimer(v);
 	try {
 		// idle: the refresh interval the frame times are compared with
 		result.refreshMs = await refreshInterval();
 		v.controls.autoRotateSpeed = 12;
-		for (const c of CASES) {
+		v.benchStress = stress;
+		// ?cases=…: only the cases whose name contains it (a long run heats the phone, and it slows down)
+		const only = params.get('cases');
+		for (const c of CASES.filter((x) => !only || x.name.includes(only))) {
+			v.motion.enabled = !!c.auto;
+			v.motion.set(c.level ?? 0);
 			v.ambientOcclusion = c.ao ?? saved.ao;
 			v.shadows = c.shadows ?? saved.shadows;
 			v.msaa = c.noMsaa ? 0 : saved.msaa;
@@ -173,8 +196,14 @@ export async function runBench(
 				onProgress({ ...result, cases: [...result.cases] });
 			} else if (c.drag) stopDrag = syntheticDrag(canvas);
 			else v.autoRotate = true;
-			await sleep(WARMUP_MS);
+			await sleep(c.auto ? AUTO_WARMUP_MS : WARMUP_MS);
 			timer.reset();
+			let switches = 0;
+			const onChange = v.motion.onChange;
+			v.motion.onChange = (l) => {
+				switches++;
+				onChange?.(l);
+			};
 			const intervals: number[] = [];
 			let last = await frame();
 			const end = last + MEASURE_MS;
@@ -183,6 +212,7 @@ export async function runBench(
 				intervals.push(t - last);
 				last = t;
 			}
+			v.motion.onChange = onChange;
 			v.autoRotate = false;
 			stopDrag?.();
 			result.dragging = false;
@@ -205,11 +235,15 @@ export async function runBench(
 					return g === null ? null : round(g);
 				})(),
 				buffer: `${canvas.width}×${canvas.height}`,
+				...(c.auto ? { level: v.motion.level, switches } : {}),
 			});
 			onProgress({ ...result, cases: [...result.cases] });
 		}
 	} finally {
 		timer.dispose();
+		v.benchStress = undefined;
+		v.motion.enabled = true;
+		v.motion.set(saved.level);
 		v.autoRotate = saved.autoRotate;
 		v.controls.autoRotateSpeed = saved.speed;
 		v.ambientOcclusion = saved.ao;

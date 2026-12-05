@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MeshoptDecoder } from 'meshoptimizer';
+import { MOTION_LEVELS, MotionGovernor, measureRefresh } from './adaptive';
 import { Backdrop, type BackdropColors } from './backdrop';
 import { updateBillboards } from './billboard';
 import type { BuiltScene, GoboSpot } from './build';
@@ -192,6 +193,14 @@ export class Fo76Viewer {
 	private envMap: THREE.Texture | null = null;
 	private studio: THREE.SpotLight[] = [];
 	private ssao = new Ssao();
+	/** what moving frames draw into below full quality (MOTION_LEVELS): no MSAA, a smaller size */
+	private low: { target: THREE.WebGLRenderTarget; ssao: Ssao } | null = null;
+	/** picks the quality of moving frames (adaptive.ts); a stopped model gets one full frame */
+	readonly motion = new MotionGovernor();
+	private drewLow = false;
+	private lastMotionFrame = -1;
+	/** the benchmark's stand-in for a slower GPU: the scene pass is drawn this many times (dev server only) */
+	declare benchStress?: number;
 	private contact = new ContactShadow();
 	private backdrop: Backdrop;
 	private current: BuiltScene | null = null;
@@ -322,6 +331,7 @@ export class Fo76Viewer {
 		});
 		canvas.addEventListener('webglcontextlost', this.onContextLost);
 		canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+		void measureRefresh().then((ms) => (this.motion.refreshMs = ms));
 	}
 
 	// three re-uploads textures and geometry by itself after a restore; what lived only on the GPU
@@ -766,7 +776,7 @@ export class Fo76Viewer {
 			this.camera.position.lerpVectors(p0, pos, e);
 			this.controls.target.lerpVectors(t0, target, e);
 			this.controls.update();
-			this.render();
+			this.render(k < 1);
 			if (k < 1) requestAnimationFrame(step);
 			else stop();
 		};
@@ -816,29 +826,71 @@ export class Fo76Viewer {
 		const dt = Math.min((now - this.lastTick) / 1000, 0.1);
 		this.lastTick = now;
 		const changed = this.controls.update(dt);
-		if (changed || this.dirty) this.render();
+		if (changed || this.dirty) {
+			// only back-to-back moving frames tell the drawing speed
+			if (this.lastMotionFrame >= 0) this.motion.frame(now - this.lastMotionFrame);
+			this.lastMotionFrame = now;
+			this.render(true);
+		} else this.lastMotionFrame = -1;
 		this.dirty = false;
 		if (this.moving || changed || this.controls.autoRotate) requestAnimationFrame(this.tick);
-		else this.looping = false;
+		else {
+			this.looping = false;
+			this.lastMotionFrame = -1;
+			// stopped: the full picture, whatever it costs once
+			if (this.drewLow) this.render();
+		}
 	};
 
-	render() {
+	private lowTargets(w: number, h: number) {
+		if (!this.low) {
+			const target = new THREE.WebGLRenderTarget(w, h, {
+				type: THREE.HalfFloatType,
+				colorSpace: THREE.LinearSRGBColorSpace,
+				depthBuffer: true,
+			});
+			this.low = { target, ssao: new Ssao() };
+			this.low.ssao.setSize(w, h);
+		} else if (this.low.target.width !== w || this.low.target.height !== h) {
+			this.low.target.setSize(w, h);
+			this.low.ssao.setSize(w, h);
+		}
+		return this.low;
+	}
+
+	/** motion: a frame of a moving model, drawn at the level the governor picked */
+	render(motion = false) {
 		if (this.disposed || this.paused || this.holdRender || this.contextLost) return;
 		const r = this.renderer;
-		this.ssao.strength = this.ambientOcclusion && this.environment ? tune.ao : 0;
+		const level = MOTION_LEVELS[motion ? this.motion.level : 0]!;
+		let target = this.hdr;
+		let ssao = this.ssao;
+		this.drewLow = level.scale < 1 || !level.msaa;
+		if (this.drewLow) {
+			const low = this.lowTargets(Math.max(1, Math.round(this.hdr.width * level.scale)), Math.max(1, Math.round(this.hdr.height * level.scale)));
+			target = low.target;
+			ssao = low.ssao;
+			ssao.radius = this.ssao.radius;
+		}
+		ssao.strength = level.ao && this.ambientOcclusion && this.environment ? tune.ao : 0;
 		if (this.current) updateBillboards(this.current.billboards, this.camera);
 		// the floor is no occluder for SSAO: its quad would darken whatever stands near it
 		const floor = this.contact.plane.visible;
 		const back = this.backdrop.mesh.visible;
 		this.contact.plane.visible = this.backdrop.mesh.visible = false;
-		this.ssao.render(r, this.scene, this.camera, this.current?.root ?? null);
+		ssao.render(r, this.scene, this.camera, this.current?.root ?? null);
 		this.contact.plane.visible = floor;
 		this.backdrop.mesh.visible = back;
-		r.setRenderTarget(this.hdr);
+		r.setRenderTarget(target);
 		r.setClearColor(this.bgLinear, 1);
-		r.clear();
-		r.render(this.scene, this.camera);
+		const passes = import.meta.env.DEV ? (this.benchStress ?? 1) : 1;
+		for (let i = 0; i < passes; i++) {
+			r.clear();
+			r.render(this.scene, this.camera);
+		}
 		r.setRenderTarget(null);
+		// the smaller picture is stretched by the texture filter in the tone pass
+		(this.post.material as THREE.RawShaderMaterial).uniforms.tHdr!.value = target.texture;
 		r.render(this.postScene, this.postCamera);
 		this.onRender?.();
 	}
@@ -868,6 +920,7 @@ export class Fo76Viewer {
 			r.render(this.scene, this.camera);
 			this.backdrop.mesh.visible = back;
 			post.uniforms.keepAlpha!.value = 1;
+			post.uniforms.tHdr!.value = this.hdr.texture;
 			r.setRenderTarget(out);
 			r.render(this.postScene, this.postCamera);
 			r.readRenderTargetPixels(out, 0, 0, w, h, px);
@@ -906,6 +959,8 @@ export class Fo76Viewer {
 		this.controls.dispose();
 		this.hdr.dispose();
 		this.ssao.dispose();
+		this.low?.target.dispose();
+		this.low?.ssao.dispose();
 		this.contact.dispose();
 		this.backdrop.dispose();
 		this.pmrem.dispose();

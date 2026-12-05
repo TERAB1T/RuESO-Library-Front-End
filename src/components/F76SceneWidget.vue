@@ -127,8 +127,8 @@ function watchVisible() {
 
 onMounted(() => {
 	watchVisible();
-	// ?bench3d (f76scene/bench.ts): load without the click, the viewer then runs the benchmark
-	if (new URLSearchParams(location.search).has('bench3d')) void start();
+	// ?bench3d on the dev server (f76scene/bench.ts): load without the click, the viewer then runs the benchmark
+	if (import.meta.env.DEV && new URLSearchParams(location.search).has('bench3d')) void start();
 });
 onBeforeUnmount(() => observer?.disconnect());
 

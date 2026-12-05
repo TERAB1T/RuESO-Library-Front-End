@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 3D view of one FO76 scene. Client-only: three.js touches WebGL on mount. On a page, load it
 // through F76SceneWidget, which shows a poster and imports this component on demand.
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { benchRequested, runBench, type BenchResult } from '@/f76scene/bench';
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import type { BenchResult } from '@/f76scene/bench';
 import type { BackdropColors } from '@/f76scene/backdrop';
 import { buildScene, type BuiltScene } from '@/f76scene/build';
 import { dimensionCorners, drawDimensions, measureBox, type Dimension } from '@/f76scene/dimensions';
@@ -108,6 +108,15 @@ const QUALITIES: { value: TextureQuality; label: string; title: string }[] = [
 	{ value: 'sd', label: 'SD', title: 'Облегчённые текстуры (до 512 px)' },
 	{ value: 'hd', label: 'HD', title: 'Текстуры высокого качества (до 2048 px)' },
 ];
+const MOTION_LEVEL_KEY = 'f76scene.motionLevel';
+function storedMotionLevel(): number | null {
+	try {
+		const v = localStorage.getItem(MOTION_LEVEL_KEY);
+		return v === null || !/^\d$/.test(v) ? null : Number(v);
+	} catch {
+		return null;
+	}
+}
 let resizeObserver: ResizeObserver | null = null;
 let visObserver: IntersectionObserver | null = null;
 let onScreen = true;
@@ -143,7 +152,7 @@ async function open() {
 		hasScene.value = true;
 		if (keep) v.setView(keep);
 		status.value = 'ready';
-		if (benchRequested() && !benchStarted) void startBench();
+		if (import.meta.env.DEV && !benchStarted && new URLSearchParams(location.search).has('bench3d')) void startBench();
 		emit('loaded', {
 			id: src.id,
 			ms: performance.now() - t0,
@@ -159,7 +168,9 @@ async function open() {
 	}
 }
 
-// ?bench3d: frame times on this device (f76scene/bench.ts)
+// ?bench3d: frame times on this device (f76scene/bench.ts), on the dev server only (scripts/bench-3d.ts);
+// behind import.meta.env.DEV the build drops the code and the table
+const BenchTable = import.meta.env.DEV ? defineAsyncComponent(() => import('./F76SceneBench.vue')) : null;
 const bench = ref<BenchResult | null>(null);
 let benchStarted = false;
 let fitTo: ((dpr?: number) => void) | null = null;
@@ -171,6 +182,7 @@ async function startBench() {
 	setPseudoFull(true);
 	await nextTick();
 	await new Promise((res) => setTimeout(res, 500));
+	const { runBench } = await import('@/f76scene/bench');
 	bench.value = await runBench(v, canvas.value!, fitTo, (r) => (bench.value = r));
 }
 
@@ -347,6 +359,15 @@ async function init() {
 	}
 	viewer.value = v;
 	v.onRender = updateDims;
+	// the next model starts where this device ended up; a first visit on a phone starts without MSAA
+	v.motion.set(storedMotionLevel() ?? (matchMedia('(pointer: coarse)').matches ? 1 : 0));
+	v.motion.onChange = (level) => {
+		try {
+			localStorage.setItem(MOTION_LEVEL_KEY, String(level));
+		} catch {
+			// private mode or storage off: the level is found again on the next model
+		}
+	};
 	const el = host.value;
 	// computers render at 2x and the browser scales down: MSAA resolves before the tone curve,
 	// so bright edges (lamp rims, highlights) stayed stepped at 1x. Capped by maxPixels.
@@ -411,15 +432,7 @@ defineExpose({
 <template>
 	<div ref="host" class="fo76-viewer" :class="{ 'fo76-viewer--full': pseudoFull }" :style="{ background }">
 		<canvas ref="canvas" class="fo76-viewer__canvas" role="img" :aria-label="`3D-модель: ${snapshotName}`" />
-		<div v-if="bench" class="fo76-viewer__bench" aria-hidden="true">
-			<div>bench3d · кадр экрана {{ bench.refreshMs.toFixed(1) }} мс{{ bench.done ? '' : ' · идёт…' }}</div>
-			<table>
-				<tr><th></th><th>fps</th><th>p95</th><th>max</th><th>долгих</th><th>GPU</th><th>буфер</th></tr>
-				<tr v-for="c in bench.cases" :key="c.name">
-					<td>{{ c.name }}</td><td>{{ c.fps }}</td><td>{{ c.p95Ms }}</td><td>{{ c.maxMs }}</td><td>{{ c.longFrames }}/{{ c.frames }}</td><td>{{ c.gpuMs ?? '—' }}</td><td>{{ c.buffer }}</td>
-				</tr>
-			</table>
-		</div>
+		<component :is="BenchTable" v-if="BenchTable && bench" :bench="bench" />
 		<template v-if="dims.length && status === 'ready'">
 			<svg class="fo76-viewer__dims" aria-hidden="true">
 				<g v-for="(d, i) in dims" :key="i">
@@ -719,26 +732,5 @@ defineExpose({
 	stroke-width: 2;
 	stroke-linecap: round;
 	stroke-linejoin: round;
-}
-.fo76-viewer__bench {
-	position: absolute;
-	top: 0.5rem;
-	left: 0.5rem;
-	z-index: 5;
-	padding: 0.5rem;
-	border-radius: 6px;
-	background: rgba(0, 0, 0, 0.75);
-	color: #e6e6e6;
-	font: 11px/1.4 ui-monospace, monospace;
-	pointer-events: none;
-}
-.fo76-viewer__bench td,
-.fo76-viewer__bench th {
-	padding: 0 0.4rem 0 0;
-	text-align: right;
-	font-weight: normal;
-}
-.fo76-viewer__bench td:first-child {
-	text-align: left;
 }
 </style>

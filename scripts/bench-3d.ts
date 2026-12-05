@@ -11,10 +11,16 @@
  * window, overview and close up, turning on its own and, in one case, under a real finger (touches
  * sent through Chrome's DevTools), with parts switched off one at a time (SSAO, shadows, MSAA, DPR).
  *
+ * The 'авто' cases leave the quality to the viewer's governor (src/f76scene/adaptive.ts) and show the
+ * step it settled on. --stress N draws the scene N times a frame: this phone then stands in for one
+ * with a GPU about N times slower, to see that the governor still gets the frames smooth.
+ *
  * Options: --adb <adb.exe> (default: $ADB, else adb on PATH), --page <path> (default: a C.A.M.P. item
- * with a model), --port <dev server port> (default 3000).
+ * with a model), --port <dev server port> (default 3000), --stress <N> (default 1), --cases <text> (only
+ * the cases whose name contains it: a long run heats the phone and it slows down).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { chromium } from "playwright-core";
 import type { BenchResult } from "../src/f76scene/bench";
@@ -30,6 +36,8 @@ const port = Number(option("--port") || 3000);
 const pagePath = option("--page") || "/f76-camp/0085b576-raider-sentry";
 const saveTo = option("--save");
 const compareTo = option("--compare");
+const stress = Math.max(1, Math.round(Number(option("--stress")) || 1));
+const only = option("--cases");
 const DEVTOOLS_PORT = 9222;
 
 async function run(...a: string[]) {
@@ -43,10 +51,34 @@ const devices = (await run("devices")).split("\n").slice(1).filter((l) => /\tdev
 if (devices.length !== 1) throw new Error(`need exactly one phone in "adb devices", found ${devices.length}`);
 const model = (await run("shell", "getprop", "ro.product.model")).trim();
 
-await run("reverse", `tcp:${port}`, `tcp:${port}`);
+// adb reverse reaches the PC on 127.0.0.1, while Vite may listen on [::1] only: relay then
+async function answers(host: string) {
+	try {
+		await fetch(`http://${host}:${port}/`, { signal: AbortSignal.timeout(3000) });
+		return true;
+	} catch {
+		return false;
+	}
+}
+let reversePort = port;
+if (!(await answers("127.0.0.1"))) {
+	if (!(await answers("[::1]"))) throw new Error(`the dev server does not answer on port ${port}`);
+	const relay = createServer((client) => {
+		const up = createConnection({ host: "::1", port });
+		client.on("error", () => up.destroy());
+		up.on("error", () => client.destroy());
+		client.pipe(up).pipe(client);
+	});
+	await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
+	// the relay must not keep the script running once the phone is done
+	relay.unref();
+	reversePort = (relay.address() as AddressInfo).port;
+}
+await run("reverse", `tcp:${port}`, `tcp:${reversePort}`);
 await run("forward", `tcp:${DEVTOOLS_PORT}`, "localabstract:chrome_devtools_remote");
-const url = `http://localhost:${port}${pagePath}${pagePath.includes("?") ? "&" : "?"}bench3d=adb&t=${Date.now()}`;
-await run("shell", "am", "start", "-a", "android.intent.action.VIEW", "-n", "com.android.chrome/com.google.android.apps.chrome.Main", "-d", url);
+const url = `http://localhost:${port}${pagePath}${pagePath.includes("?") ? "&" : "?"}bench3d=adb${stress > 1 ? `&stress=${stress}` : ""}${only ? `&cases=${encodeURIComponent(only)}` : ""}&t=${Date.now()}`;
+// adb shell hands the line to the phone's sh: unquoted, the & in the URL ended the command
+await run("shell", "am", "start", "-a", "android.intent.action.VIEW", "-n", "com.android.chrome/com.google.android.apps.chrome.Main", "-d", `'${url}'`);
 
 const browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEVTOOLS_PORT}`);
 let result: BenchResult | undefined;
@@ -91,16 +123,17 @@ try {
 
 if (!result) throw new Error("no result from the phone");
 const kept = compareTo !== undefined ? (JSON.parse(readFileSync(compareTo || DEFAULT_FILE, "utf8")) as BenchResult) : null;
-console.log(`refresh ${result.refreshMs.toFixed(1)} ms${kept ? "   (in brackets: change against the kept result)" : ""}`);
+console.log(`refresh ${result.refreshMs.toFixed(1)} ms${stress > 1 ? `, stress ×${stress}` : ""}${kept ? "   (in brackets: change against the kept result)" : ""}`);
+if (kept && (kept.stress ?? 1) !== stress) console.log(`note: the kept result ran with stress ×${kept.stress ?? 1}`);
 const pad = (s: string | number, n: number) => String(s).padStart(n);
-console.log(`${"".padEnd(20)}${pad("fps", 14)}${pad("p95 ms", 14)}${pad("GPU ms", 14)}${pad("long", 10)}  buffer`);
+console.log(`${"".padEnd(20)}${pad("fps", 14)}${pad("p95 ms", 14)}${pad("GPU ms", 14)}${pad("long", 10)}  buffer      step`);
 const delta = (now: number | null, was: number | null | undefined) =>
 	now === null ? "—" : was === null || was === undefined || !kept ? `${now}` : `${now} (${now - was >= 0 ? "+" : ""}${Math.round((now - was) * 10) / 10})`;
 for (const c of result.cases) {
 	const k = kept?.cases.find((x) => x.name === c.name);
 	console.log(
 		`${c.name.padEnd(20)}${pad(delta(c.fps, k?.fps), 14)}${pad(delta(c.p95Ms, k?.p95Ms), 14)}${pad(delta(c.gpuMs, k?.gpuMs), 14)}` +
-			`${pad(`${c.longFrames}/${c.frames}`, 10)}  ${c.buffer}`,
+			`${pad(`${c.longFrames}/${c.frames}`, 10)}  ${c.buffer.padEnd(12)}${c.level === undefined ? "" : `${c.level} (${c.switches} switches)`}`,
 	);
 }
 if (saveTo !== undefined) {
@@ -109,3 +142,5 @@ if (saveTo !== undefined) {
 	writeFileSync(file, JSON.stringify({ ...result, model, page: pagePath }, null, 1));
 	console.log(`saved to ${file}`);
 }
+// connections through the relay outlive the run
+process.exit(0);
