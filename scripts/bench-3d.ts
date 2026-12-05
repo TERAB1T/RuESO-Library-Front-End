@@ -1,0 +1,86 @@
+/**
+ * 3D viewer benchmark on a real Android phone over USB (adb), so a change is compared by numbers.
+ *
+ *   bun run bench:3d                       run once and print the table
+ *   bun run bench:3d --save [file]         also keep the result (default .checks/bench-3d.json)
+ *   bun run bench:3d --compare [file]      print the change against a kept result
+ *
+ * Needs: the dev server (bun run dev, port 3000) and the API; the phone connected with USB debugging
+ * on, unlocked, Chrome installed. The phone reaches the dev server through `adb reverse`, Chrome is
+ * driven over its DevTools socket. The page runs ?bench3d (src/f76scene/bench.ts): the model in full
+ * window, turning on its own, in several setups (as is, no SSAO, no shadows, no MSAA, DPR 1).
+ *
+ * Options: --adb <adb.exe> (default: $ADB, else adb on PATH), --page <path> (default: a C.A.M.P. item
+ * with a model), --port <dev server port> (default 3000).
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { chromium } from "playwright-core";
+import type { BenchResult } from "../src/f76scene/bench";
+
+const args = process.argv.slice(2);
+const option = (name: string) => {
+	const i = args.indexOf(name);
+	return i === -1 ? undefined : args[i + 1]?.startsWith("--") ? "" : (args[i + 1] ?? "");
+};
+const DEFAULT_FILE = join(import.meta.dir, "..", ".checks", "bench-3d.json");
+const adb = option("--adb") || process.env.ADB || "adb";
+const port = Number(option("--port") || 3000);
+const pagePath = option("--page") || "/f76-camp/0085b576-raider-sentry";
+const saveTo = option("--save");
+const compareTo = option("--compare");
+const DEVTOOLS_PORT = 9222;
+
+async function run(...a: string[]) {
+	const p = Bun.spawn([adb, ...a], { stdout: "pipe", stderr: "pipe" });
+	const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+	if (code !== 0) throw new Error(`adb ${a.join(" ")}: ${err.trim() || out.trim()}`);
+	return out;
+}
+
+const devices = (await run("devices")).split("\n").slice(1).filter((l) => /\tdevice$/.test(l.trim()));
+if (devices.length !== 1) throw new Error(`need exactly one phone in "adb devices", found ${devices.length}`);
+const model = (await run("shell", "getprop", "ro.product.model")).trim();
+
+await run("reverse", `tcp:${port}`, `tcp:${port}`);
+await run("forward", `tcp:${DEVTOOLS_PORT}`, "localabstract:chrome_devtools_remote");
+const url = `http://localhost:${port}${pagePath}${pagePath.includes("?") ? "&" : "?"}bench3d&t=${Date.now()}`;
+await run("shell", "am", "start", "-a", "android.intent.action.VIEW", "-n", "com.android.chrome/com.google.android.apps.chrome.Main", "-d", url);
+
+const browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEVTOOLS_PORT}`);
+let result: BenchResult | undefined;
+try {
+	const deadline = Date.now() + 30_000;
+	let page;
+	while (!(page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === url))) {
+		if (Date.now() > deadline) throw new Error(`Chrome on the phone did not open ${url}`);
+		await Bun.sleep(500);
+	}
+	console.log(`${model}: ${pagePath}, running (keep the screen on)…`);
+	await page.waitForFunction(() => window.__f76bench?.done, null, { timeout: 180_000, polling: 1000 });
+	result = await page.evaluate(() => window.__f76bench!);
+} finally {
+	await browser.close();
+	await run("forward", "--remove", `tcp:${DEVTOOLS_PORT}`).catch(() => {});
+}
+
+if (!result) throw new Error("no result from the phone");
+const kept = compareTo !== undefined ? (JSON.parse(readFileSync(compareTo || DEFAULT_FILE, "utf8")) as BenchResult) : null;
+console.log(`refresh ${result.refreshMs.toFixed(1)} ms${kept ? "   (in brackets: change against the kept result)" : ""}`);
+const pad = (s: string | number, n: number) => String(s).padStart(n);
+console.log(`${"".padEnd(20)}${pad("fps", 14)}${pad("p95 ms", 14)}${pad("GPU ms", 14)}${pad("long", 10)}  buffer`);
+const delta = (now: number | null, was: number | null | undefined) =>
+	now === null ? "—" : was === null || was === undefined || !kept ? `${now}` : `${now} (${now - was >= 0 ? "+" : ""}${Math.round((now - was) * 10) / 10})`;
+for (const c of result.cases) {
+	const k = kept?.cases.find((x) => x.name === c.name);
+	console.log(
+		`${c.name.padEnd(20)}${pad(delta(c.fps, k?.fps), 14)}${pad(delta(c.p95Ms, k?.p95Ms), 14)}${pad(delta(c.gpuMs, k?.gpuMs), 14)}` +
+			`${pad(`${c.longFrames}/${c.frames}`, 10)}  ${c.buffer}`,
+	);
+}
+if (saveTo !== undefined) {
+	const file = saveTo || DEFAULT_FILE;
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, JSON.stringify({ ...result, model, page: pagePath }, null, 1));
+	console.log(`saved to ${file}`);
+}

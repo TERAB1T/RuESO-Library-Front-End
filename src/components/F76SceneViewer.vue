@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 3D view of one FO76 scene. Client-only: three.js touches WebGL on mount. On a page, load it
 // through F76SceneWidget, which shows a poster and imports this component on demand.
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { benchRequested, runBench, type BenchResult } from '@/f76scene/bench';
 import type { BackdropColors } from '@/f76scene/backdrop';
 import { buildScene, type BuiltScene } from '@/f76scene/build';
 import { dimensionCorners, drawDimensions, measureBox, type Dimension } from '@/f76scene/dimensions';
@@ -142,6 +143,7 @@ async function open() {
 		hasScene.value = true;
 		if (keep) v.setView(keep);
 		status.value = 'ready';
+		if (benchRequested() && !benchStarted) void startBench();
 		emit('loaded', {
 			id: src.id,
 			ms: performance.now() - t0,
@@ -155,6 +157,21 @@ async function open() {
 		errorText.value = e instanceof Error ? e.message : String(e);
 		emit('error', errorText.value);
 	}
+}
+
+// ?bench3d: frame times on this device (f76scene/bench.ts)
+const bench = ref<BenchResult | null>(null);
+let benchStarted = false;
+let fitTo: ((dpr?: number) => void) | null = null;
+async function startBench() {
+	benchStarted = true;
+	const v = viewer.value;
+	if (!v || !fitTo) return;
+	// full window without a gesture: the case that stuttered on phones
+	setPseudoFull(true);
+	await nextTick();
+	await new Promise((res) => setTimeout(res, 500));
+	bench.value = await runBench(v, canvas.value!, fitTo, (r) => (bench.value = r));
 }
 
 function syncOptions() {
@@ -313,7 +330,15 @@ async function init() {
 	if (!mounted || !host.value || viewer.value) return;
 	let v: Fo76Viewer;
 	try {
-		v = new Fo76Viewer(canvas.value!, assets, { background: props.background, backdrop: props.backdrop, maxPixelRatio: props.maxPixelRatio });
+		// Phones: every frame of a drag is an MSAA HDR pass plus SSAO, and a full-screen canvas at 2x
+		// (~1.5 Mpx) stuttered. ~1 Mpx keeps the in-page block at 2x and the full screen near 1.6x.
+		const coarse = matchMedia('(pointer: coarse)').matches;
+		v = new Fo76Viewer(canvas.value!, assets, {
+			background: props.background,
+			backdrop: props.backdrop,
+			maxPixelRatio: props.maxPixelRatio,
+			maxPixels: coarse ? 1_000_000 : undefined,
+		});
 	} catch (e) {
 		status.value = 'error';
 		errorText.value = e instanceof Error ? e.message : String(e);
@@ -326,9 +351,11 @@ async function init() {
 	// computers render at 2x and the browser scales down: MSAA resolves before the tone curve,
 	// so bright edges (lamp rims, highlights) stayed stepped at 1x. Capped by maxPixels.
 	const fine = !matchMedia('(pointer: coarse)').matches;
-	const fit = () => v.setSize(el.clientWidth || 1, el.clientHeight || 1, fine ? Math.max(window.devicePixelRatio || 1, 2) : undefined);
+	const fit = (dpr?: number) =>
+		v.setSize(el.clientWidth || 1, el.clientHeight || 1, dpr ?? (fine ? Math.max(window.devicePixelRatio || 1, 2) : undefined));
+	fitTo = fit;
 	fit();
-	resizeObserver = new ResizeObserver(fit);
+	resizeObserver = new ResizeObserver(() => fit());
 	resizeObserver.observe(el);
 	visObserver = new IntersectionObserver((entries) => {
 		onScreen = entries.some((e) => e.isIntersecting);
@@ -384,6 +411,15 @@ defineExpose({
 <template>
 	<div ref="host" class="fo76-viewer" :class="{ 'fo76-viewer--full': pseudoFull }" :style="{ background }">
 		<canvas ref="canvas" class="fo76-viewer__canvas" role="img" :aria-label="`3D-модель: ${snapshotName}`" />
+		<div v-if="bench" class="fo76-viewer__bench" aria-hidden="true">
+			<div>bench3d · кадр экрана {{ bench.refreshMs.toFixed(1) }} мс{{ bench.done ? '' : ' · идёт…' }}</div>
+			<table>
+				<tr><th></th><th>fps</th><th>p95</th><th>max</th><th>долгих</th><th>GPU</th><th>буфер</th></tr>
+				<tr v-for="c in bench.cases" :key="c.name">
+					<td>{{ c.name }}</td><td>{{ c.fps }}</td><td>{{ c.p95Ms }}</td><td>{{ c.maxMs }}</td><td>{{ c.longFrames }}/{{ c.frames }}</td><td>{{ c.gpuMs ?? '—' }}</td><td>{{ c.buffer }}</td>
+				</tr>
+			</table>
+		</div>
 		<template v-if="dims.length && status === 'ready'">
 			<svg class="fo76-viewer__dims" aria-hidden="true">
 				<g v-for="(d, i) in dims" :key="i">
@@ -683,5 +719,26 @@ defineExpose({
 	stroke-width: 2;
 	stroke-linecap: round;
 	stroke-linejoin: round;
+}
+.fo76-viewer__bench {
+	position: absolute;
+	top: 0.5rem;
+	left: 0.5rem;
+	z-index: 5;
+	padding: 0.5rem;
+	border-radius: 6px;
+	background: rgba(0, 0, 0, 0.75);
+	color: #e6e6e6;
+	font: 11px/1.4 ui-monospace, monospace;
+	pointer-events: none;
+}
+.fo76-viewer__bench td,
+.fo76-viewer__bench th {
+	padding: 0 0.4rem 0 0;
+	text-align: right;
+	font-weight: normal;
+}
+.fo76-viewer__bench td:first-child {
+	text-align: left;
 }
 </style>

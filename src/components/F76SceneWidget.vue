@@ -125,7 +125,11 @@ function watchVisible() {
 	observer.observe(root.value);
 }
 
-onMounted(watchVisible);
+onMounted(() => {
+	watchVisible();
+	// ?bench3d (f76scene/bench.ts): load without the click, the viewer then runs the benchmark
+	if (new URLSearchParams(location.search).has('bench3d')) void start();
+});
 onBeforeUnmount(() => observer?.disconnect());
 
 async function makeLoader(q?: TextureQuality) {

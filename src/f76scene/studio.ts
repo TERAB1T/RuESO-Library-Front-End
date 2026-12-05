@@ -379,6 +379,17 @@ export class Fo76Viewer {
 		return want <= grey(1e-6) ? 0 : (lo + hi) / 2;
 	}
 
+	/** MSAA samples of the HDR target; the benchmark (bench.ts) compares the cost */
+	get msaa() {
+		return this.hdr.samples;
+	}
+	set msaa(samples: number) {
+		this.hdr.samples = samples;
+		// the GPU buffers are recreated with the new sample count on the next render
+		this.hdr.dispose();
+		this.requestRender();
+	}
+
 	setSize(w: number, h: number, dpr = window.devicePixelRatio || 1) {
 		dpr = Math.min(dpr, this.opt.maxPixelRatio, Math.sqrt(this.opt.maxPixels / Math.max(w * h, 1)));
 		this.size = { w, h, dpr };
