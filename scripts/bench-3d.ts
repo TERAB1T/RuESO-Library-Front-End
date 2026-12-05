@@ -8,7 +8,8 @@
  * Needs: the dev server (bun run dev, port 3000) and the API; the phone connected with USB debugging
  * on, unlocked, Chrome installed. The phone reaches the dev server through `adb reverse`, Chrome is
  * driven over its DevTools socket. The page runs ?bench3d (src/f76scene/bench.ts): the model in full
- * window, turning on its own, in several setups (as is, no SSAO, no shadows, no MSAA, DPR 1).
+ * window, overview and close up, turning on its own and, in one case, under a real finger (touches
+ * sent through Chrome's DevTools), with parts switched off one at a time (SSAO, shadows, MSAA, DPR).
  *
  * Options: --adb <adb.exe> (default: $ADB, else adb on PATH), --page <path> (default: a C.A.M.P. item
  * with a model), --port <dev server port> (default 3000).
@@ -44,7 +45,7 @@ const model = (await run("shell", "getprop", "ro.product.model")).trim();
 
 await run("reverse", `tcp:${port}`, `tcp:${port}`);
 await run("forward", `tcp:${DEVTOOLS_PORT}`, "localabstract:chrome_devtools_remote");
-const url = `http://localhost:${port}${pagePath}${pagePath.includes("?") ? "&" : "?"}bench3d&t=${Date.now()}`;
+const url = `http://localhost:${port}${pagePath}${pagePath.includes("?") ? "&" : "?"}bench3d=adb&t=${Date.now()}`;
 await run("shell", "am", "start", "-a", "android.intent.action.VIEW", "-n", "com.android.chrome/com.google.android.apps.chrome.Main", "-d", url);
 
 const browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEVTOOLS_PORT}`);
@@ -57,7 +58,31 @@ try {
 		await Bun.sleep(500);
 	}
 	console.log(`${model}: ${pagePath}, running (keep the screen on)…`);
-	await page.waitForFunction(() => window.__f76bench?.done, null, { timeout: 180_000, polling: 1000 });
+	// the finger case: real touches through Chrome's input pipeline while the page asks for them
+	const cdp = await page.context().newCDPSession(page);
+	const deadlineRun = Date.now() + 180_000;
+	for (;;) {
+		const state = await page.evaluate(() => ({ done: !!window.__f76bench?.done, dragging: !!window.__f76bench?.dragging }));
+		if (state.done) break;
+		if (Date.now() > deadlineRun) throw new Error("the benchmark did not finish in 3 minutes");
+		if (!state.dragging) {
+			await Bun.sleep(200);
+			continue;
+		}
+		const { w, h } = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+		const y = h / 2;
+		const t0 = Date.now();
+		const xAt = () => w * (0.5 + 0.3 * Math.sin(((Date.now() - t0) / 1200) * Math.PI * 2));
+		await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: xAt(), y }] });
+		let moves = 0;
+		while (true) {
+			await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: xAt(), y }] });
+			await Bun.sleep(8);
+			// checking every move would slow the moves down
+			if (++moves % 25 === 0 && !(await page.evaluate(() => !!window.__f76bench?.dragging))) break;
+		}
+		await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+	}
 	result = await page.evaluate(() => window.__f76bench!);
 } finally {
 	await browser.close();

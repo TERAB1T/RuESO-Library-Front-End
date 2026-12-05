@@ -24,6 +24,8 @@ export interface BenchResult {
 	userAgent: string;
 	refreshMs: number;
 	cases: BenchCase[];
+	/** ?bench3d=adb: the script is to drag with real touches while this is set */
+	dragging?: boolean;
 }
 
 declare global {
@@ -37,15 +39,45 @@ export const benchRequested = () => typeof location !== 'undefined' && new URLSe
 const WARMUP_MS = 1000;
 const MEASURE_MS = 4000;
 
-type Setup = { name: string; ao: boolean; shadows: boolean; dpr?: number; noMsaa?: boolean };
+// Close up the model fills the screen: every pixel pays for SSAO, transparency and MSAA, the case
+// that stutters. 'drag' turns the model with a finger instead of auto-rotation: real touches when
+// scripts/bench-3d.ts drives the page (?bench3d=adb), synthetic pointer events otherwise.
+const CLOSE = 0.45;
+type Setup = { name: string; close: boolean; drag?: boolean; ao?: false; shadows?: false; noMsaa?: true; dpr?: number };
 const CASES: Setup[] = [
-	{ name: 'как есть', ao: true, shadows: true },
-	{ name: 'без SSAO', ao: false, shadows: true },
-	{ name: 'без теней', ao: true, shadows: false },
-	{ name: 'без MSAA', ao: true, shadows: true, noMsaa: true },
-	{ name: 'DPR ×1', ao: true, shadows: true, dpr: 1 },
-	{ name: 'без SSAO, DPR ×1', ao: false, shadows: true, dpr: 1 },
+	{ name: 'обзор', close: false },
+	{ name: 'крупно', close: true },
+	{ name: 'крупно, пальцем', close: true, drag: true },
+	{ name: 'крупно без SSAO', close: true, ao: false },
+	{ name: 'крупно без теней', close: true, shadows: false },
+	{ name: 'крупно без MSAA', close: true, noMsaa: true },
+	{ name: 'крупно, DPR ×1', close: true, dpr: 1 },
 ];
+
+/** Back-and-forth horizontal drags with synthetic pointer events until stop() (OrbitControls listens to pointers). */
+function syntheticDrag(canvas: HTMLCanvasElement) {
+	const r = canvas.getBoundingClientRect();
+	const y = r.top + r.height / 2;
+	const id = 9001;
+	// OrbitControls captures the pointer; a synthetic pointer id is unknown to the browser and would throw
+	const capture = canvas.setPointerCapture;
+	const release = canvas.releasePointerCapture;
+	canvas.setPointerCapture = () => {};
+	canvas.releasePointerCapture = () => {};
+	const ev = (type: string, x: number) =>
+		canvas.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
+	const t0 = performance.now();
+	const xAt = (t: number) => r.left + r.width * (0.5 + 0.3 * Math.sin(((t - t0) / 1200) * Math.PI * 2));
+	ev('pointerdown', xAt(t0));
+	// touch screens report ~120 moves a second, more than the frames
+	const timer = setInterval(() => ev('pointermove', xAt(performance.now())), 8);
+	return () => {
+		clearInterval(timer);
+		ev('pointerup', xAt(performance.now()));
+		canvas.setPointerCapture = capture;
+		canvas.releasePointerCapture = release;
+	};
+}
 
 const frame = () => new Promise<number>((res) => requestAnimationFrame(res));
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
@@ -114,20 +146,33 @@ export async function runBench(
 	onProgress: (r: BenchResult) => void,
 ): Promise<BenchResult> {
 	const result: BenchResult = { done: false, userAgent: navigator.userAgent, refreshMs: 0, cases: [] };
+	const external = new URLSearchParams(location.search).get('bench3d') === 'adb';
 	window.__f76bench = result;
-	const saved = { ao: v.ambientOcclusion, shadows: v.shadows, msaa: v.msaa, autoRotate: v.autoRotate, speed: v.controls.autoRotateSpeed };
+	const saved = { ao: v.ambientOcclusion, shadows: v.shadows, msaa: v.msaa, autoRotate: v.autoRotate, speed: v.controls.autoRotateSpeed, view: v.getView() };
 	const timer = gpuTimer(v);
 	try {
 		// idle: the refresh interval the frame times are compared with
 		result.refreshMs = await refreshInterval();
 		v.controls.autoRotateSpeed = 12;
 		for (const c of CASES) {
-			v.ambientOcclusion = c.ao;
-			v.shadows = c.shadows;
+			v.ambientOcclusion = c.ao ?? saved.ao;
+			v.shadows = c.shadows ?? saved.shadows;
 			v.msaa = c.noMsaa ? 0 : saved.msaa;
 			v.applyOptions();
 			fit(c.dpr);
-			v.autoRotate = true;
+			v.setView(saved.view);
+			if (c.close) {
+				const t = v.controls.target;
+				v.camera.position.sub(t).multiplyScalar(CLOSE).add(t);
+				v.controls.update();
+			}
+			let stopDrag: (() => void) | null = null;
+			if (c.drag && external) {
+				// the script sees this and sends real touches while it is set
+				result.dragging = true;
+				onProgress({ ...result, cases: [...result.cases] });
+			} else if (c.drag) stopDrag = syntheticDrag(canvas);
+			else v.autoRotate = true;
 			await sleep(WARMUP_MS);
 			timer.reset();
 			const intervals: number[] = [];
@@ -138,6 +183,9 @@ export async function runBench(
 				intervals.push(t - last);
 				last = t;
 			}
+			v.autoRotate = false;
+			stopDrag?.();
+			result.dragging = false;
 			// queries finish a few frames late
 			await frame();
 			await frame();
@@ -169,6 +217,7 @@ export async function runBench(
 		v.msaa = saved.msaa;
 		v.applyOptions();
 		fit();
+		v.setView(saved.view);
 	}
 	result.done = true;
 	window.__f76bench = result;
