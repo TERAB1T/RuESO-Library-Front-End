@@ -159,6 +159,10 @@ export default function createAppRouter() {
 				name: 'partners',
 				component: PartnersView,
 			},
+			// test bench of the 3D pack; never in a production build
+			...(import.meta.env.DEV
+				? [{ path: '/dev/3d', name: 'dev-3d', component: () => import('@/views/dev/F76SceneLabView.vue') }]
+				: []),
 			{
 				path: '/:catchAll(.*)',
 				name: 'not-found',

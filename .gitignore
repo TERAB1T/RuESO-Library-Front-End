@@ -9,6 +9,7 @@ lerna-debug.log*
 
 /public/img/
 /public/video/
+/public/3d/
 /public/fonts/
 
 tmp

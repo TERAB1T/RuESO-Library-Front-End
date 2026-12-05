@@ -19,6 +19,7 @@ import F76CampGivesItems from '@/components/F76CampGivesItems.vue';
 import F76CampSubItemModal from '@/components/F76CampSubItemModal.vue';
 import F76CampInfoCard from '@/components/F76CampInfoCard.vue';
 import F76ItemGallery from '@/components/F76ItemGallery.vue';
+import F76Camp3dModel from '@/components/F76Camp3dModel.vue';
 import NotFoundView from '@/views/NotFoundView.vue';
 import { useItemLightbox } from '@/composables/useItemLightbox';
 
@@ -369,6 +370,9 @@ onBeforeRouteLeave(() => {
 								<F76CampRecipeVariants :key="item.formId" :recipe="item.recipe" :recipe-items="item.recipeItems" :lang="l" />
 								<F76CampSharedLimit :key="item.formId" :shared-limit="item.sharedLimit" :lang="l" />
 							</div>
+
+							<!-- One for both languages: switching the tab keeps a loaded model. -->
+							<F76Camp3dModel v-if="item.has3d" :form-id="item.formId" :main-image="item.mainImage" :name="item.nameRu || item.nameEn || ''" :lang="lang" />
 						</div>
 					</div>
 

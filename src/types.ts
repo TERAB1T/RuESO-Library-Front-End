@@ -592,6 +592,8 @@ export interface CampSharedLimit {
 export interface CampItemWithRelations extends CampItem {
 	category: Pick<CampCategory, 'formId' | 'nameEn' | 'nameRu' | 'slug'> | null;
 	subcategory: Pick<CampSubcategory, 'formId' | 'nameEn' | 'nameRu' | 'slug'> | null;
+	/** a 3D model is in the viewer pack (/public/3d/f76/camp/) */
+	has3d: boolean;
 	camp: boolean;
 	shelter: boolean;
 	workshop: boolean;
