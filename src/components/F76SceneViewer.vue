@@ -8,7 +8,7 @@ import { dimensionCorners, drawDimensions, measureBox, type Dimension } from '@/
 import type { TextureQuality } from '@/f76scene/packed';
 import type { SceneSource } from '@/f76scene/source';
 import { Fo76Viewer, loadMannequin, loadStudioAssets, type StudioAssets, type StudioUrls } from '@/f76scene/studio';
-import { TOUCH, type BufferGeometry } from 'three';
+import type { BufferGeometry } from 'three';
 
 const props = withDefaults(
 	defineProps<{
@@ -27,9 +27,6 @@ const props = withDefaults(
 		maxPixelRatio?: number;
 		/** reset and fullscreen buttons */
 		buttons?: boolean;
-		/** For a viewer inside a scrolling page: one finger scrolls the page, two rotate and zoom
-		 *  (with a hint after a sideways one-finger drag). Fullscreen always rotates with one. */
-		cooperativeTouch?: boolean;
 		/** texture quality; with it the bar gets an SD/HD switch (v-model:quality, the parent reloads) */
 		quality?: TextureQuality;
 		/** file name of a saved snapshot, without the extension */
@@ -45,7 +42,6 @@ const props = withDefaults(
 		autoRotate: false,
 		maxPixelRatio: 2,
 		buttons: true,
-		cooperativeTouch: false,
 		quality: undefined,
 		snapshotName: 'model',
 	},
@@ -264,42 +260,6 @@ function onKey(e: KeyboardEvent) {
 	if (e.key === 'Escape' && pseudoFull.value) setPseudoFull(false);
 }
 
-// ── touch ────────────────────────────────────────────────────────────────
-const touchHint = ref(false);
-let hintTimer: ReturnType<typeof setTimeout> | undefined;
-const coop = () => props.cooperativeTouch && !fullscreen.value;
-function applyTouchMode() {
-	const v = viewer.value;
-	if (!v) return;
-	// OrbitControls has no "nothing" value; anything but ROTATE/PAN leaves one finger idle
-	// two fingers rotate on the page (one finger belongs to the page) and pan in full screen
-	v.controls.touches = { ONE: coop() ? (-1 as TOUCH) : TOUCH.ROTATE, TWO: coop() ? TOUCH.DOLLY_ROTATE : TOUCH.DOLLY_PAN };
-	// OrbitControls sets touch-action: none on connect; pan-y gives the vertical swipe to the page
-	canvas.value!.style.touchAction = coop() ? 'pan-y' : 'none';
-}
-// two fingers: keep the browser from scrolling or zooming the page under the gesture
-function onTouch(e: TouchEvent) {
-	if (coop() && e.touches.length >= 2 && e.cancelable) e.preventDefault();
-}
-const touchStart = new Map<number, { x: number; y: number }>();
-function onPointerDown(e: PointerEvent) {
-	if (e.pointerType === 'touch') touchStart.set(e.pointerId, { x: e.clientX, y: e.clientY });
-}
-function onPointerMove(e: PointerEvent) {
-	const s = touchStart.get(e.pointerId);
-	if (!s || !coop() || touchStart.size !== 1 || status.value !== 'ready') return;
-	const dx = Math.abs(e.clientX - s.x);
-	// sideways: an attempt to turn the model (a vertical swipe is the page scrolling)
-	if (dx > 24 && dx > Math.abs(e.clientY - s.y)) {
-		touchHint.value = true;
-		clearTimeout(hintTimer);
-		hintTimer = setTimeout(() => (touchHint.value = false), 1600);
-	}
-}
-function onPointerEnd(e: PointerEvent) {
-	touchStart.delete(e.pointerId);
-}
-
 // Site tooltips (Bootstrap), delegated from the viewer itself and drawn inside it: in full
 // screen only the fullscreen element is shown, a tooltip on <body> would be hidden.
 let tooltips: { dispose(): void } | null = null;
@@ -375,14 +335,6 @@ async function init() {
 		updatePaused();
 	});
 	visObserver.observe(el);
-	const cv = canvas.value!;
-	cv.addEventListener('touchstart', onTouch, { passive: false });
-	cv.addEventListener('touchmove', onTouch, { passive: false });
-	cv.addEventListener('pointerdown', onPointerDown);
-	cv.addEventListener('pointermove', onPointerMove);
-	cv.addEventListener('pointerup', onPointerEnd);
-	cv.addEventListener('pointercancel', onPointerEnd);
-	applyTouchMode();
 	syncOptions();
 	await open();
 }
@@ -399,7 +351,6 @@ onBeforeUnmount(() => {
 	host.value?.querySelectorAll('[data-bs-toggle="tooltip"]').forEach((el) => Tooltip?.getInstance(el)?.dispose());
 	token++;
 	if (pseudoFull.value) setPseudoFull(false);
-	clearTimeout(hintTimer);
 	document.removeEventListener('keydown', onKey);
 	resizeObserver?.disconnect();
 	visObserver?.disconnect();
@@ -411,7 +362,6 @@ onBeforeUnmount(() => {
 });
 
 watch(() => props.load, open);
-watch([fullscreen, () => props.cooperativeTouch], applyTouchMode);
 watch(() => [props.shadows, props.sceneLights, props.environment, props.ambientOcclusion, props.autoRotate], syncOptions);
 watch(
 	() => props.background,
@@ -460,7 +410,6 @@ defineExpose({
 			<slot name="unsupported">Браузер не поддерживает WebGL 2</slot>
 		</div>
 		<Transition name="fo76-viewer-fade">
-			<div v-if="touchHint" class="fo76-viewer__hint" aria-hidden="true">Вращайте модель двумя пальцами</div>
 		</Transition>
 		<!-- the page's own overlay (controls legend); inside the host so it stays in full screen -->
 		<slot v-if="status === 'ready'" name="overlay" />
@@ -617,19 +566,6 @@ defineExpose({
 	font-size: 0.9rem;
 	padding: 1rem;
 	text-align: center;
-}
-.fo76-viewer__hint {
-	position: absolute;
-	inset: 0;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 1rem;
-	background: rgba(0, 0, 0, 0.55);
-	color: #fff;
-	font-size: 1rem;
-	text-align: center;
-	pointer-events: none;
 }
 .fo76-viewer-fade-enter-active,
 .fo76-viewer-fade-leave-active {

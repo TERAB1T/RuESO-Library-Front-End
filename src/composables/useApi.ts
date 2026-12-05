@@ -313,11 +313,12 @@ export const useFetchMapMarkerArea = (markerId: ComputedRef<string | null>): Use
 	});
 }
 
-// What the search puts on the map: points of an item ('i-<id>') or of every item that scraps into a component ('c-<id>'),
-// or the water where a fish bites ('f-<id>')
+// What the search puts on the map: points of an item ('i-<id>'), of every item that scraps into a component ('c-<id>')
+// or of a challenge group ('g-<id>'), or the water where a fish bites ('f-<id>')
+const FIND_SOURCES: Record<string, string> = { c: 'components', g: 'groups', i: 'items' };
 const findUrl = (key: string) => key.startsWith('f-')
 	? `/api/f76/map/fish/${key.slice(2)}/zones`
-	: `/api/f76/map/${key.startsWith('c-') ? 'components' : 'items'}/${key.slice(2)}/points`;
+	: `/api/f76/map/${FIND_SOURCES[key[0]!]}/${key.slice(2)}/points`;
 
 export const useFetchMapItemPoints = (keys: ComputedRef<string[]>) => {
 	return useQueries({

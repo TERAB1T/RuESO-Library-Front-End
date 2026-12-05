@@ -190,7 +190,7 @@ watch(
 
 <template>
 	<div ref="root" class="scene-widget" :style="{ background: POSTER_BACKGROUND }" @pointerenter="prefetchTextures">
-		<Viewer v-if="active" :load="loader" :studio="STUDIO" :background="BACKDROP.edge" :backdrop="BACKDROP" :quality="quality" :snapshot-name="snapshotName ?? id" cooperative-touch @update:quality="setQuality">
+		<Viewer v-if="active" :load="loader" :studio="STUDIO" :background="BACKDROP.edge" :backdrop="BACKDROP" :quality="quality" :snapshot-name="snapshotName ?? id" @update:quality="setQuality">
 			<template v-if="controls" #overlay>
 				<ul class="scene-widget-controls">
 					<li v-for="c in controlItems" :key="c.part">
@@ -246,7 +246,7 @@ watch(
 }
 
 .scene-widget-idle--ready:hover .scene-widget-poster {
-	filter: blur(4px) brightness(0.6);
+	filter: blur(6px) brightness(0.6);
 }
 
 // bottom left (the buttons take the right), in the same dark glass as SD/HD; never in the way of the pointer

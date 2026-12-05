@@ -845,10 +845,24 @@ export interface F76MapFishMonth {
 	areas: string[];
 }
 
+// Item group from in-game challenges ("Довоенная пища")
+export interface F76MapItemGroup {
+	id: string;
+	nameEn: string;
+	nameRu: string;
+	// Names of the challenges that use the group, searched together with the group name
+	challengesEn: string[];
+	challengesRu: string[];
+	// Point layers whose items also belong to the group (bobbleheads, magazines)
+	layers: string[];
+	count: number;
+}
+
 export interface F76MapItemCatalog {
 	components: F76MapComponent[];
 	items: F76MapItem[];
 	fish: F76MapFish[];
+	groups: F76MapItemGroup[];
 }
 
 // Interior where the fish bites; the point is its entrance

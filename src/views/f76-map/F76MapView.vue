@@ -11,7 +11,7 @@ import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWE
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
 import type { ReactiveHead } from '@unhead/vue';
-import type { F76MapFishZones, F76MapItem, F76MapItemPoints } from '@/types';
+import type { F76MapFishZones, F76MapItem, F76MapItemGroup, F76MapItemPoints } from '@/types';
 import type { F76MapPoint, F76MapStyle, F76MapZone } from '@/f76Map';
 
 const TITLE = 'Интерактивная карта Fallout 76';
@@ -44,7 +44,7 @@ const regionId = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const highlightId = ref<string | null>(null);
 const activeLayers = ref<string[]>([]);
-// Items, resources and fish on the map: 'i-<item id>', 'c-<component id>', 'f-<fish id>'; each has its own color, so there are
+// Items, resources and fish on the map: 'i-<item id>', 'c-<component id>', 'g-<challenge group id>', 'f-<fish id>'; each has its own color, so there are
 // as many as colors, and fish (colored apart) as many as fish colors
 const activeFinds = ref<string[]>([]);
 const MAX_FINDS = FIND_COLOR_COUNT;
@@ -316,8 +316,8 @@ const overlayZones = computed((): F76MapZone[] => [
 	...(selected.value && markerArea.value ? markerArea.value.zones.map(z => ({ rings: z.rings, color: ZONE_LOCATION, tooltip: null })) : []),
 ]);
 
-// Items: the catalog is only needed to search, so it loads with the first search
-const { data: catalog, isPending: isCatalogPending } = useFetchMapItemCatalog(computed(() => query.value !== ''));
+// Items: the catalog is only needed to search, so it loads with the first search (or for a group's name from the URL)
+const { data: catalog, isPending: isCatalogPending } = useFetchMapItemCatalog(computed(() => query.value !== '' || activeFinds.value.some(key => key.startsWith('g-'))));
 const components = computed(() => mapData.value?.components ?? []);
 const ores = computed(() => mapData.value?.ores ?? []);
 const findQueries = useFetchMapItemPoints(computed(() => activeFinds.value));
@@ -341,6 +341,50 @@ const componentResults = computed(() => query.value
 	? components.value.filter(c => normalize(c.nameRu).startsWith(query.value) || normalize(c.nameEn).startsWith(query.value))
 	: []);
 watch(query, () => { showAllItemResults.value = false; });
+
+// Challenge groups: endings change ("довоенная пища" — "Съесть довоенную пищу", "bone" — "bones"), so a typed word matches
+// a word that is its stem plus an ending ("кости" — "костей", not "костюм"). In a group name the last typed word may also
+// be a plain prefix: it may still be being typed. Whole-word name matches go first ("чай" before "Керамические чайники")
+const words = (s: string) => normalize(s).split(/[^a-zа-я0-9]+/).filter(Boolean);
+const ENDINGS = '(?:ыми|ими|ами|ями|ого|его|ому|ему|ой|ей|ий|ый|ая|яя|ое|ее|ые|ие|ую|юю|ым|им|ом|ем|ам|ям|ах|ях|ов|ев|ью|ию|ия|ии|ых|их|ою|ею|[аяоеиыуюьй]|es|s|e)';
+const ENDING = new RegExp(`${ENDINGS}$`);
+const ENDING_ONLY = new RegExp(`^${ENDINGS}?$`);
+const stem = (w: string) => {
+	const cut = w.replace(ENDING, '');
+	return cut.length >= 2 ? cut : w;
+};
+// 0: every typed word found whole; 1: the last one only as a prefix; -1: not found
+const wordsRank = (typed: string[], text: string[], prefix: boolean) => {
+	let rank = 0;
+	for (const [i, t] of typed.entries()) {
+		const s = stem(t);
+		if (text.some(w => w.startsWith(s) && ENDING_ONLY.test(w.slice(s.length)))) continue;
+		if (prefix && i === typed.length - 1 && text.some(w => w.startsWith(t))) { rank = 1; continue; }
+		return -1;
+	}
+	return rank;
+};
+const groupIndex = computed(() => (catalog.value?.groups ?? []).map(group => ({
+	group,
+	names: [words(group.nameRu), words(group.nameEn)],
+	challenges: [...group.challengesRu, ...group.challengesEn].map(words),
+})));
+const groupResults = computed((): F76MapItemGroup[] => {
+	const typed = words(query.value);
+	if (query.value.length < 3 || !typed.length) return [];
+	return groupIndex.value
+		.map(g => {
+			// The name typed in full ("кукуруза") before the names that contain it ("Кукуруза, бритвозлак и тошка")
+			const exact = g.names.some(n => n.join(' ') === typed.join(' '));
+			const nameRanks = g.names.map(n => wordsRank(typed, n, true)).filter(r => r >= 0);
+			const rank = exact ? -1 : nameRanks.length ? Math.min(...nameRanks) : g.challenges.some(c => wordsRank(typed, c, false) === 0) ? 2 : -2;
+			return { group: g.group, rank };
+		})
+		.filter(r => r.rank > -2)
+		.sort((a, b) => a.rank - b.rank || b.group.count - a.group.count)
+		.map(r => r.group);
+});
+const groupName = (id: string) => catalog.value?.groups.find(g => g.id === id)?.nameRu ?? '…';
 
 const fishResults = computed(() => query.value && catalog.value
 	? catalog.value.fish.filter(f => normalize(f.nameRu).includes(query.value) || normalize(f.nameEn).includes(query.value))
@@ -391,7 +435,9 @@ const finds = computed(() => activeFinds.value.map((key, i) => {
 		? componentName(id)
 		: isFish
 			? fishNameById(i, id)
-			: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
+			: key.startsWith('g-')
+				? groupName(id)
+				: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
 	const count = data ? data.points.filter(isPointShown).reduce((sum, p) => sum + p[4], 0) : null;
 	const color = isFish ? FISH_COLORS[fishPosition(i) % FISH_COLORS.length]! : POINT_COLORS[itemColorIndex(i)]!;
 	return { key, name, isComponent, isFish, count, color };
@@ -456,7 +502,7 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 	}));
 	const data = findPointsData(i);
 	if (!data) return [];
-	const group = key.startsWith('c-') ? componentName(key.slice(2)) : null;
+	const group = key.startsWith('c-') ? componentName(key.slice(2)) : key.startsWith('g-') ? groupName(key.slice(2)) : null;
 	const colorIndex = itemColorIndex(i);
 	return data.points.flatMap(([mapX, mapY, item, place, count, inside, isPts, chance], j): F76MapPoint[] => !isPointShown(data.points[j]!) ? [] : [{
 		id: `${key}-${j}`,
@@ -559,7 +605,11 @@ const setRegion = (formId: string | null) => {
 	updateQuery();
 };
 
+// Layers a challenge group turned on (not the user), to turn off with the group
+const layersOnForGroups = new Set<string>();
+
 const toggleLayer = (id: string) => {
+	layersOnForGroups.delete(id);
 	activeLayers.value = activeLayers.value.includes(id)
 		? activeLayers.value.filter(l => l !== id)
 		: [...activeLayers.value, id];
@@ -586,11 +636,26 @@ const toggleFind = (key: string) => {
 		? capFinds([...activeFinds.value, key])
 		: activeFinds.value.filter(k => k !== key);
 	fishToFly = adding && key.startsWith('f-') ? key : null;
+	// Bobbleheads and magazines spawn from lists and have no item points: a group with them turns their layers on,
+	// and off with it, unless the layer was on before or another group on the map has it
+	const groupLayers = (k: string) => k.startsWith('g-') ? catalog.value?.groups.find(g => g.id === k.slice(2))?.layers ?? [] : [];
+	const ownLayers = groupLayers(key).filter(id => layers.value.some(l => l.id === id));
+	if (adding) {
+		const turnedOn = ownLayers.filter(id => !activeLayers.value.includes(id));
+		turnedOn.forEach(id => layersOnForGroups.add(id));
+		activeLayers.value = [...activeLayers.value, ...turnedOn];
+	} else {
+		const stillUsed = new Set(activeFinds.value.flatMap(groupLayers));
+		const turnOff = ownLayers.filter(id => layersOnForGroups.has(id) && !stillUsed.has(id));
+		turnOff.forEach(id => layersOnForGroups.delete(id));
+		activeLayers.value = activeLayers.value.filter(id => !turnOff.includes(id));
+	}
 	updateQuery();
 };
 
 const resetLayers = () => {
 	activeLayers.value = [];
+	layersOnForGroups.clear();
 	activeFinds.value = [];
 	updateQuery();
 };
@@ -624,10 +689,15 @@ const onSearchEnter = () => {
 		return;
 	}
 	const component = componentResults.value[0];
+	const group = groupResults.value[0];
 	const fish = fishResults.value[0];
 	const item = itemResults.value[0];
+	// An item typed by its exact name ("кукуруза") is meant itself, not a group it is in
+	const exactItem = itemResults.value.find(i => normalize(i.nameRu) === query.value || normalize(i.nameEn) === query.value);
 	const first = listMarkers.value[0];
 	if (component) toggleFind(`c-${component.formId}`);
+	else if (exactItem) toggleFind(`i-${exactItem.id}`);
+	else if (group) toggleFind(`g-${group.id}`);
 	else if (fish) toggleFind(`f-${fish.formId}`);
 	else if (item) toggleFind(`i-${item.id}`);
 	else if (first) selectMarker(first.formId, true);
@@ -651,7 +721,7 @@ const applyPendingQuery = () => {
 		if (typeof layerParam === 'string')
 			activeLayers.value = layerParam.split(',').filter(id => layers.value.some(l => l.id === id));
 		if (typeof find === 'string')
-			activeFinds.value = capFinds(find.split(',').filter(key => /^[icf]-[0-9a-f]{8}$/.test(key)));
+			activeFinds.value = capFinds(find.split(',').filter(key => /^([icf]-[0-9a-f]{8}|g-[a-z0-9-]{1,64})$/.test(key)));
 	}
 	if (pendingSelect && (locations.value.some(l => l.formId === pendingSelect) || points.value.some(o => o.id === pendingSelect))) {
 		selectedId.value = pendingSelect;
@@ -790,7 +860,7 @@ useHead(headInput);
 					<section class="map-group">
 						<h2 class="map-group-title">
 							Предметы
-							<span v-if="catalog" class="map-group-count">{{ componentResults.length + fishResults.length + itemResults.length }}</span>
+							<span v-if="catalog" class="map-group-count">{{ componentResults.length + groupResults.length + fishResults.length + itemResults.length }}</span>
 						</h2>
 
 						<ul class="map-list">
@@ -800,6 +870,18 @@ useHead(headInput);
 									<span class="map-list-name">
 										{{ c.nameRu }}
 										<span class="map-list-sub">Ресурс: весь хлам, из которого он разбирается</span>
+									</span>
+								</button>
+							</li>
+						</ul>
+
+						<ul class="map-list">
+							<li v-for="g in groupResults" :key="g.id">
+								<button type="button" class="map-list-item" :aria-pressed="!!findColor(`g-${g.id}`)" @click="toggleFind(`g-${g.id}`)">
+									<span class="map-mark" :class="{ off: !findColor(`g-${g.id}`) }" :style="{ background: findColor(`g-${g.id}`) ?? undefined }"></span>
+									<span class="map-list-name">
+										{{ g.nameRu }}
+										<span class="map-list-sub">Группа для испытания, {{ g.count }} шт. на карте</span>
 									</span>
 								</button>
 							</li>
@@ -840,7 +922,7 @@ useHead(headInput);
 							<li v-if="itemResults.length > visibleItemResults.length">
 								<button type="button" class="map-list-more" @click="showAllItemResults = true">Показать еще {{ itemResults.length - visibleItemResults.length }}</button>
 							</li>
-							<li v-if="catalog && !itemResults.length && !componentResults.length && !fishResults.length" class="map-list-empty">Предметов не найдено</li>
+							<li v-if="catalog && !itemResults.length && !componentResults.length && !groupResults.length && !fishResults.length" class="map-list-empty">Предметов не найдено</li>
 						</ul>
 					</section>
 
