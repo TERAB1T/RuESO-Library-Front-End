@@ -89,7 +89,7 @@ const unitsFolded = computed(() => narrow.value && unitsCollapsed.value);
 const lengthUnit = ref<LengthUnit>('m');
 const unitsName = useId();
 // every unit at once: the conversion in front of the eyes ("фунд.", "ед." keep it to one line)
-const CAMP_AREA = LENGTH_UNITS.map((u) => formatLength(CAMP_AREA_M, u.value, true)).join(' / ');
+const CAMP_AREA = LENGTH_UNITS.map((u) => formatLength(CAMP_AREA_M, u.value)).join(' / ');
 /** narrower than this, the units panel moves above the buttons (the @container rule in the styles) */
 const NARROW_PX = 440;
 const corner = ref<HTMLDivElement>();

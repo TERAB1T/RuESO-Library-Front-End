@@ -3,7 +3,6 @@
 // the lines stay outside the model while it turns. Screen coordinates in CSS pixels; the viewer
 // draws them as SVG, the snapshot onto its canvas.
 import * as THREE from 'three';
-import { pluralizeRu } from '@/utils';
 import { GAME_TO_M } from './format';
 
 export type Pt = [number, number];
@@ -26,22 +25,22 @@ const FOUNDATION_M = 256 * GAME_TO_M;
 export const CAMP_AREA_M = 3000 * GAME_TO_M;
 
 /** Metres as on the site: "45 см" under a metre, "1,23 м" above; or foundations, or game units. */
-export function formatLength(m: number, unit: LengthUnit = 'm', short = false) {
+export function formatLength(m: number, unit: LengthUnit = 'm') {
 	if (unit === 'game') {
 		const n = Math.max(1, Math.round(m / GAME_TO_M));
-		return `${n} ${short ? 'ед.' : pluralizeRu(n, ['единица', 'единицы', 'единиц'])}`;
+		return `${n} ед.`;
 	}
 	if (unit === 'foundation') {
 		const raw = m / FOUNDATION_M;
-		// rounded before the word is picked, trailing zeros dropped: a foundation is "1 фундамент", not "1,00"
+		// trailing zeros dropped: a foundation is "1 фунд.", not "1,00"
 		const f = Math.max(0.01, Number(raw.toFixed(raw < 1 ? 2 : 1)));
-		return `${String(f).replace('.', ',')} ${short ? 'фунд.' : pluralizeRu(f, ['фундамент', 'фундамента', 'фундаментов'])}`;
+		return `${String(f).replace('.', ',')} фунд.`;
 	}
 	if (m < 0.995) return `${Math.max(1, Math.round(m * 100))} см`;
 	return `${m.toFixed(m < 10 ? 2 : 1).replace('.', ',')} м`;
 }
 
-/** shorter on screen, the label would cover the whole line; a long label ("6,4 фундамента") needs more */
+/** shorter on screen, the label would cover the whole line; a long label ("12345 ед.") needs more */
 const MIN_PX = 72;
 const minLinePx = (label: string) => Math.max(MIN_PX, label.length * 7 + 16);
 
