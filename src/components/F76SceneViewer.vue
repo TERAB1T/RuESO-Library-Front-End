@@ -764,12 +764,18 @@ defineExpose({
 	color: #ddd;
 	cursor: pointer;
 }
-.fo76-viewer__button:hover,
+/* touch screens keep :hover on the last tapped element */
+@media (hover: hover) {
+	.fo76-viewer__button:hover {
+		background: rgba(0, 0, 0, 0.55);
+		color: #fff;
+	}
+}
 .fo76-viewer__button:focus-visible {
 	background: rgba(0, 0, 0, 0.55);
 	color: #fff;
 }
-.fo76-viewer__button--on {
+.fo76-viewer__button.fo76-viewer__button--on {
 	background: rgba(0, 0, 0, 0.6);
 	color: var(--fo76-viewer-accent, #e0b44c);
 }
@@ -899,7 +905,12 @@ button.fo76-viewer__units-title {
 	letter-spacing: 0.02em;
 	cursor: pointer;
 }
-.fo76-viewer__quality-option:hover:not(.fo76-viewer__quality-option--on),
+@media (hover: hover) {
+	.fo76-viewer__quality-option:hover:not(.fo76-viewer__quality-option--on) {
+		color: #fff;
+		background: rgba(255, 255, 255, 0.08);
+	}
+}
 .fo76-viewer__quality-option:focus-visible {
 	color: #fff;
 	background: rgba(255, 255, 255, 0.08);
