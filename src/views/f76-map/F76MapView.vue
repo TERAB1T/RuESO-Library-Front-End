@@ -676,8 +676,13 @@ const toggleIcons = () => {
 	updateQuery();
 };
 
+// The visitor's choice outlives the page; a link's ?labels=0 shows the map that way without changing it
+const LABELS_KEY = 'f76-map-labels';
+
 const toggleLabels = () => {
 	showLabels.value = !showLabels.value;
+	if (showLabels.value) localStorage.removeItem(LABELS_KEY);
+	else localStorage.setItem(LABELS_KEY, '0');
 	updateQuery();
 };
 
@@ -757,7 +762,7 @@ onMounted(() => {
 	if (typeof xy === 'string') coordinatePoint.value = parseCoordinates(xy);
 	if (style === 'military') mapStyle.value = style;
 	if (icons === '0') showIcons.value = false;
-	if (labels === '0') showLabels.value = false;
+	if (labels === '0' || localStorage.getItem(LABELS_KEY) === '0') showLabels.value = false;
 	pendingQuery = { region, layers: layerParam, find };
 	pendingSelect = typeof m === 'string' ? m : null;
 	applyPendingQuery();
