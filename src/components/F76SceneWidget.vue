@@ -3,8 +3,6 @@
 // shaders stalls the page for up to a second. On computers the files are downloaded ahead,
 // once the block is on screen and the browser is idle, so the click only has to build the scene.
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome';
-import { faCube } from '@fortawesome/free-solid-svg-icons';
 import lutUrl from '@/assets/f76scene/filmic_hc.lut?url';
 import envUrl from '@/assets/f76scene/studio_env.webp?url';
 import mannequinUrl from '@/assets/f76scene/mannequin.bin?url';
@@ -215,7 +213,9 @@ watch(
 			<img v-if="poster && !posterFailed" class="scene-widget-poster" :src="poster" :alt="posterAlt" width="512" height="512" loading="lazy" @error="posterFailed = true" />
 			<p v-if="noAvif" class="scene-widget-note">Браузер не поддерживает формат текстур модели (AVIF). Обновите браузер, чтобы посмотреть её в 3D.</p>
 			<button v-else type="button" class="btn btn-primary scene-widget-start" :disabled="starting" @click.stop="start">
-				<FontAwesomeIcon :icon="faCube" class="me-2" />Загрузить 3D-модель
+				<svg class="scene-widget-cube me-2" width="16" height="16" viewBox="0 0 512 512" fill="currentColor" aria-hidden="true">
+					<path d="M224.3-2.5c19.8-11.4 44.2-11.4 64 0L464.2 99c19.8 11.4 32 32.6 32 55.4l0 203c0 22.9-12.2 44-32 55.4L288.3 514.5c-19.8 11.4-44.2 11.4-64 0L48.5 413c-19.8-11.4-32-32.6-32-55.4l0-203c0-22.9 12.2-44 32-55.4L224.3-2.5zm207.8 360l0-166.1-143.8 83 0 166.1 143.8-83z" />
+				</svg>Загрузить 3D-модель
 			</button>
 		</div>
 	</div>
@@ -280,6 +280,13 @@ watch(
 	@media (hover: none), (pointer: coarse) {
 		display: none;
 	}
+}
+
+.scene-widget-cube {
+	width: 1em;
+	height: 1em;
+	overflow: visible;
+	vertical-align: -0.125em;
 }
 
 .scene-widget-mouse {
