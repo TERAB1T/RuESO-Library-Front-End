@@ -258,6 +258,13 @@ export class Fo76Viewer {
 			const ra = Math.min(a.renderOrder, 0);
 			const rb = Math.min(b.renderOrder, 0);
 			if (ra !== rb) return ra - rb;
+			// A billboard (plasma) inside a two-sided glass shell, which writes depth: drawn after the shell
+			// it vanished whenever its own origin came nearer than the model's (0x005dcaef from above).
+			// EEVEE dithers such a shell, so what is inside shows. A billboard that writes depth itself
+			// is dithered there too and keeps its place (0x00752073's lightning).
+			const ea = a.object.parent?.userData.fo76Billboard && !a.material.depthWrite ? 0 : 1;
+			const eb = b.object.parent?.userData.fo76Billboard && !b.material.depthWrite ? 0 : 1;
+			if (ea !== eb) return ea - eb;
 			camPos.setFromMatrixPosition(this.camera.matrixWorld);
 			const da = pa.setFromMatrixPosition(a.object.matrixWorld).distanceToSquared(camPos);
 			const db = pb.setFromMatrixPosition(b.object.matrixWorld).distanceToSquared(camPos);
