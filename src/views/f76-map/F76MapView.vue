@@ -2,11 +2,11 @@
 import { computed, h, nextTick, onBeforeUnmount, onMounted, onServerPrefetch, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useHead } from '@unhead/vue';
-import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faExpand, faFont, faLayerGroup, faLink, faMagnifyingGlass, faMinus, faPlus, faXmark } from '@fortawesome/free-solid-svg-icons';
+import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faCircleInfo, faExpand, faFont, faLayerGroup, faLink, faMagnifyingGlass, faMinus, faPlus, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapMarkerArea, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime, pluralizeRu } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, SPAWN_CHANCE_DEFAULT, fishMonth, fishName, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { COLLECTABLE_NAMES, ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, SPAWN_CHANCE_DEFAULT, fishMonth, fishName, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -140,6 +140,17 @@ const pickLocation = (formId: string) => {
 const onDocumentPointerDown = (e: PointerEvent) => {
 	if (isStyleMenuOpen.value && !styleMenu.value?.contains(e.target as Node)) isStyleMenuOpen.value = false;
 	if (isResultsOpen.value && !searchBox.value?.contains(e.target as Node)) isResultsOpen.value = false;
+	if (isResetCollectedAsked.value && !resetCollectedBox.value?.contains(e.target as Node)) isResetCollectedAsked.value = false;
+};
+
+// Esc closes the innermost open thing wherever the focus is: after a click on the map it sits on the page.
+// The search field and the style menu handle their own Esc
+const onDocumentKeydown = (e: KeyboardEvent) => {
+	if (e.key !== 'Escape' || e.defaultPrevented) return;
+	const target = e.target as Node;
+	if (searchBox.value?.contains(target) || styleMenu.value?.contains(target)) return;
+	if (isResetCollectedAsked.value) cancelResetCollected();
+	else if (isPointPopup.value || isCardShown.value) closeCard();
 };
 
 const normalize = (s: string) => s.toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/["«»“”'’]/g, '');
@@ -169,20 +180,26 @@ const parseCoordinates = (text: string) => {
 	const numbers = text.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
 	return { x: numbers[0]!, y: numbers[1]! };
 };
-// World to map pixels: a least-squares line per axis through the location markers (the game's mapping is linear)
-const worldToMap = computed(() => {
+// World to map pixels and back: a least-squares line per axis through the location markers (the game's mapping is linear)
+const coordinateFit = computed(() => {
 	const fit = (pairs: [number, number][]) => {
 		const n = pairs.length;
 		const sx = pairs.reduce((s, [a]) => s + a, 0), sy = pairs.reduce((s, [, b]) => s + b, 0);
 		const sxx = pairs.reduce((s, [a]) => s + a * a, 0), sxy = pairs.reduce((s, [a, b]) => s + a * b, 0);
 		const k = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-		return (v: number) => k * v + (sy - k * sx) / n;
+		return { k, b: (sy - k * sx) / n };
 	};
 	if (locations.value.length < 2) return null;
-	const toX = fit(locations.value.map(m => [m.x, m.mapX]));
-	const toY = fit(locations.value.map(m => [m.y, m.mapY]));
-	return (p: { x: number; y: number }) => ({ mapX: toX(p.x), mapY: toY(p.y) });
+	return { x: fit(locations.value.map(m => [m.x, m.mapX])), y: fit(locations.value.map(m => [m.y, m.mapY])) };
 });
+const worldToMap = computed(() => {
+	const f = coordinateFit.value;
+	return f && ((p: { x: number; y: number }) => ({ mapX: f.x.k * p.x + f.x.b, mapY: f.y.k * p.y + f.y.b }));
+});
+const mapToWorld = (p: { mapX: number; mapY: number }) => {
+	const f = coordinateFit.value;
+	return f && { x: (p.mapX - f.x.b) / f.x.k, y: (p.mapY - f.y.b) / f.y.k };
+};
 const typedCoordinates = computed(() => {
 	const c = parseCoordinates(search.value.trim());
 	if (!c || !worldToMap.value) return null;
@@ -196,7 +213,8 @@ const listMarkers = computed(() => {
 	return mapMarkers.value.filter(m => normalize(m.nameRu).includes(q) || normalize(m.nameEn).includes(q));
 });
 
-const layers = computed(() => mapData.value?.layers ?? []);
+const layers = computed(() => (mapData.value?.layers ?? [])
+	.map(l => COLLECTABLE_NAMES[l.id] ? { ...l, nameRu: COLLECTABLE_NAMES[l.id]!.many } : l));
 const zoneLayers = computed(() => layers.value.filter(l => l.kind === 'zones'));
 // The API sorts layers by name; object layers go in this order, unlisted ones after them by name
 const POINT_LAYER_ORDER = ['magazines', 'bobbleheads', 'abraxodyne-intel', 'pint-sized-slasher-masks', 'brains-in-jars'];
@@ -232,15 +250,64 @@ const toggleCollected = (point: F76MapPoint) => {
 	if (layer[point.formId]) delete layer[point.formId];
 	else {
 		layer[point.formId] = point.count;
-		if (!localStorage.getItem(COLLECTED_NOTICE_KEY)) isCollectedNoticeShown.value = true;
+		// Shown once: whether it is read or the popup just closes over it
+		if (!localStorage.getItem(COLLECTED_NOTICE_KEY)) {
+			isCollectedNoticeShown.value = true;
+			localStorage.setItem(COLLECTED_NOTICE_KEY, '1');
+		}
 	}
 	collected.value = { ...collected.value, [point.layerId]: layer };
 	localStorage.setItem(COLLECTED_KEY, JSON.stringify(collected.value));
 };
 
-const acceptCollectedNotice = () => {
-	localStorage.setItem(COLLECTED_NOTICE_KEY, '1');
+const hasCollected = computed(() => Object.values(collected.value).some(layer => Object.keys(layer).length));
+
+// The marks live nowhere else, so a stray click must not wipe them: the link asks again in a popover
+const isResetCollectedAsked = ref(false);
+const resetCollectedBox = ref<HTMLElement>();
+const objectsToggle = ref<HTMLButtonElement>();
+const resetCollectedLink = ref<HTMLButtonElement>();
+const resetCollectedConfirm = ref<HTMLElement>();
+
+const toggleResetCollected = async () => {
+	isResetCollectedAsked.value = !isResetCollectedAsked.value;
+	// The panel scrolls: with the link near its top, the popover above it would open out of sight
+	await nextTick();
+	resetCollectedConfirm.value?.scrollIntoView({ block: 'nearest' });
+};
+
+const cancelResetCollected = () => {
+	isResetCollectedAsked.value = false;
+	resetCollectedLink.value?.focus();
+};
+const resetCollected = async () => {
+	isResetCollectedAsked.value = false;
+	collected.value = {};
+	localStorage.removeItem(COLLECTED_KEY);
+	// The link goes away with the marks: keep the keyboard focus in the group
+	await nextTick();
+	objectsToggle.value?.focus();
+};
+watch([isObjectsOpen, hasCollected], () => { isResetCollectedAsked.value = false; });
+
+// Marking points one after another: the popup gets out of the way, unless the first mark's notice has to be read
+const toggleCollectedInPopup = (point: F76MapPoint) => {
+	toggleCollected(point);
+	if (isCollectedNoticeShown.value && isCollected(point.layerId!, point.formId!)) return;
 	isCollectedNoticeShown.value = false;
+	closeCard();
+};
+
+const acceptCollectedNotice = () => {
+	isCollectedNoticeShown.value = false;
+};
+
+const cardClose = ref<HTMLButtonElement>();
+const openPointDetails = async () => {
+	isPointDetailsOpen.value = true;
+	// The popup with the focused button is gone: the focus moves into the card
+	await nextTick();
+	cardClose.value?.focus();
 };
 const layerColor = (id: string) => {
 	const layer = layers.value.find(l => l.id === id);
@@ -262,7 +329,7 @@ const layerPoints = computed((): F76MapPoint[] => activeLayers.value.flatMap((id
 		.filter(o => !regionId.value || o.regionFormId === regionId.value)
 		.map(o => ({
 			id: o.formId,
-			name: o.nameRu ?? layerName,
+			name: o.nameRu ?? (o.count > 1 ? COLLECTABLE_NAMES[id]?.many : COLLECTABLE_NAMES[id]?.one) ?? layerName,
 			group: o.nameRu ? layerName : null,
 			placeNameRu: o.placeNameRu,
 			inside: o.inside,
@@ -507,6 +574,9 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 	return data.points.flatMap(([mapX, mapY, item, place, count, inside, isPts, chance], j): F76MapPoint[] => !isPointShown(data.points[j]!) ? [] : [{
 		id: `${key}-${j}`,
 		name: data.items[item]?.nameRu ?? '',
+		nameEn: data.items[item]?.nameEn,
+		category: data.items[item]?.category,
+		itemFormIds: data.items[item]?.formIds,
 		group,
 		placeNameRu: place >= 0 ? data.places[place]?.nameRu ?? null : null,
 		inside: inside === 1,
@@ -548,8 +618,12 @@ const points = computed(() => [...layerPoints.value, ...findPoints.value, ...coo
 const selected = computed(() => locations.value.find(m => m.formId === selectedId.value) ?? null);
 const { data: markerArea } = useFetchMapMarkerArea(computed(() => selected.value?.formId ?? null));
 const selectedPoint = computed(() => selected.value ? null : points.value.find(o => o.id === selectedId.value) ?? null);
+// A collectable point first opens a small popup by itself: name and the checkbox; its info button opens the full card
+const isPointDetailsOpen = ref(false);
+const isPointPopup = computed(() => !!selectedPoint.value?.layerId && !isPointDetailsOpen.value);
+const isCardShown = computed(() => !!(selected.value || selectedPoint.value) && !isPointPopup.value);
 // The card opening where the open legend would go under it (phone, narrow window with the panel open): the legend folds
-watch(() => !!(selected.value || selectedPoint.value), isCardOpen => {
+watch(isCardShown, isCardOpen => {
 	if (isCardOpen && (isMobile.value || (isNarrow.value && !isPanelCollapsed.value))) isLegendOpen.value = false;
 });
 
@@ -570,11 +644,15 @@ const updateQuery = () => {
 	set('xy', coordinatePoint.value ? `${coordinatePoint.value.x},${coordinatePoint.value.y}` : null);
 	set('style', mapStyle.value === 'paper' ? null : mapStyle.value);
 	set('icons', showIcons.value ? null : '0');
-	set('labels', showLabels.value ? null : '0');
+	set('labels', !showLabels.value && labelsFromLink ? '0' : null);
 	router.replace({ query });
 };
 
 const selectMarker = (formId: string | null, fly = false) => {
+	if (formId !== selectedId.value) {
+		isPointDetailsOpen.value = false;
+		isCollectedNoticeShown.value = false;
+	}
 	selectedId.value = formId;
 	// The user's choice wins over a selection still waiting from the URL
 	pendingSelect = null;
@@ -676,11 +754,14 @@ const toggleIcons = () => {
 	updateQuery();
 };
 
-// The visitor's choice outlives the page; a link's ?labels=0 shows the map that way without changing it
+// The visitor's choice outlives the page. A link's ?labels=0 shows the map that way without changing it;
+// the stored choice stays out of the URL, or a copied link would pass it on
 const LABELS_KEY = 'f76-map-labels';
+let labelsFromLink = false;
 
 const toggleLabels = () => {
 	showLabels.value = !showLabels.value;
+	labelsFromLink = false;
 	if (showLabels.value) localStorage.removeItem(LABELS_KEY);
 	else localStorage.setItem(LABELS_KEY, '0');
 	updateQuery();
@@ -747,6 +828,7 @@ onBeforeUnmount(() => {
 	mobileQuery?.removeEventListener('change', onMobileChange);
 	narrowQuery?.removeEventListener('change', onMobileChange);
 	document.removeEventListener('pointerdown', onDocumentPointerDown);
+	document.removeEventListener('keydown', onDocumentKeydown);
 });
 
 onMounted(() => {
@@ -758,11 +840,13 @@ onMounted(() => {
 	mobileQuery!.addEventListener('change', onMobileChange);
 	narrowQuery!.addEventListener('change', onMobileChange);
 	document.addEventListener('pointerdown', onDocumentPointerDown);
+	document.addEventListener('keydown', onDocumentKeydown);
 	const { m, region, style, layers: layerParam, find, xy, icons, labels } = route.query;
 	if (typeof xy === 'string') coordinatePoint.value = parseCoordinates(xy);
 	if (style === 'military') mapStyle.value = style;
 	if (icons === '0') showIcons.value = false;
-	if (labels === '0' || localStorage.getItem(LABELS_KEY) === '0') showLabels.value = false;
+	labelsFromLink = labels === '0';
+	if (labelsFromLink || localStorage.getItem(LABELS_KEY) === '0') showLabels.value = false;
 	pendingQuery = { region, layers: layerParam, find };
 	pendingSelect = typeof m === 'string' ? m : null;
 	applyPendingQuery();
@@ -1041,7 +1125,7 @@ useHead(headInput);
 
 					<section v-if="pointLayers.length" class="map-group">
 						<h2 class="map-group-title">
-							<button type="button" class="map-group-toggle" :aria-expanded="isObjectsOpen" @click="isObjectsOpen = !isObjectsOpen">
+							<button ref="objectsToggle" type="button" class="map-group-toggle" :aria-expanded="isObjectsOpen" @click="isObjectsOpen = !isObjectsOpen">
 								Объекты<span v-if="activeObjects" class="map-group-count">включено: {{ activeObjects }}</span>
 								<Icon :icon="faChevronDown" class="map-group-chevron" />
 							</button>
@@ -1058,6 +1142,16 @@ useHead(headInput);
 							</button>
 						</div>
 						<p v-if="isObjectsOpen" class="map-hint">Нажмите на точку на карте, чтобы отметить ее собранной.</p>
+						<div v-if="isObjectsOpen && hasCollected" ref="resetCollectedBox" class="map-reset-collected">
+							<button ref="resetCollectedLink" type="button" class="map-reset" aria-haspopup="dialog" :aria-expanded="isResetCollectedAsked" @click="toggleResetCollected">Сбросить собранное</button>
+							<div v-if="isResetCollectedAsked" ref="resetCollectedConfirm" class="map-confirm" role="dialog" aria-label="Сбросить собранное">
+								<p class="map-confirm-text">Снять отметки со всех собранных объектов?</p>
+								<div class="map-confirm-actions">
+									<button type="button" class="btn btn-primary btn-sm" @click="resetCollected">Снять</button>
+									<button type="button" class="btn btn-outline-secondary btn-sm" @click="cancelResetCollected">Отмена</button>
+								</div>
+							</div>
+						</div>
 					</section>
 
 					<section v-if="ores.length" class="map-group">
@@ -1148,9 +1242,31 @@ useHead(headInput);
 				:show-icons="showIcons"
 				:show-labels="showLabels"
 				:covered-left="coveredLeft"
+				:popup-at="isPointPopup ? selectedPoint : null"
 				@select="id => id ? selectMarker(id) : closeCard()"
 				@ready="onCanvasReady"
-			/>
+			>
+				<template #popup="{ below }">
+					<div v-if="isPointPopup && selectedPoint" class="map-popup" :class="{ below }" role="dialog" :aria-label="selectedPoint.name">
+						<div class="map-popup-head">
+							<span class="map-popup-name">{{ selectedPoint.name }}<span v-if="selectedPoint.count > 1" class="map-popup-count"> ({{ selectedPoint.count }} шт.)</span></span>
+							<button type="button" class="map-popup-info" aria-label="Подробнее" title="Подробнее" @click="openPointDetails">
+								<Icon :icon="faCircleInfo" />
+							</button>
+						</div>
+						<div v-if="selectedPoint.inside" class="map-popup-place">{{ pointPlace(selectedPoint) }}</div>
+						<label class="map-collected map-popup-collected">
+							<input type="checkbox" class="map-collected-input" :checked="selectedPoint.collected" @change="toggleCollectedInPopup(selectedPoint)">
+							<span class="map-collected-box"><Icon :icon="faCheck" /></span>
+							Собрано
+						</label>
+						<div v-if="isCollectedNoticeShown && selectedPoint.collected" class="alert alert-info map-card-alert map-popup-alert" role="alert">
+							<strong>Внимание!</strong> Отметки хранятся только в этом браузере. Не очищайте кэш и данные сайта, иначе они пропадут.
+							<button type="button" class="btn btn-primary btn-sm" @click="acceptCollectedNotice(); closeCard()">Понятно</button>
+						</div>
+					</div>
+				</template>
+			</F76MapCanvas>
 
 			<section v-if="legend.length" class="map-legend-box" aria-label="Обозначения">
 				<button type="button" class="map-legend-head" :aria-expanded="isLegendOpen" @click="isLegendOpen = !isLegendOpen">
@@ -1195,8 +1311,8 @@ useHead(headInput);
 				{{ isPanelOpen ? 'Карта' : 'Поиск и слои' }}
 			</button>
 
-			<div v-if="selected || selectedPoint" class="map-card">
-				<button type="button" class="map-card-close" aria-label="Закрыть" @click="closeCard">
+			<div v-if="isCardShown" class="map-card">
+				<button ref="cardClose" type="button" class="map-card-close" aria-label="Закрыть" @click="closeCard">
 					<Icon :icon="faXmark" />
 				</button>
 
@@ -1229,30 +1345,49 @@ useHead(headInput);
 						<span class="map-card-dot" :style="{ background: POINT_COLORS[selectedPoint.colorIndex] }"></span>
 						<div>
 							<div class="map-card-name">{{ selectedPoint.name }}</div>
-							<div v-if="pointPlace(selectedPoint)" class="map-card-name-en">{{ pointPlace(selectedPoint) }}</div>
+							<div v-if="selectedPoint.nameEn && selectedPoint.nameEn !== selectedPoint.name" class="map-card-name-en">{{ selectedPoint.nameEn }}</div>
 						</div>
 					</div>
 
 					<div class="map-card-chips">
+						<span v-if="selectedPoint.category" class="map-chip">{{ ITEM_CATEGORY_NAMES[selectedPoint.category] ?? selectedPoint.category }}</span>
 						<span v-if="selectedPoint.group" class="map-chip">{{ selectedPoint.group }}</span>
 						<span v-if="selectedPoint.regionFormId" class="map-chip">{{ regionNames.get(selectedPoint.regionFormId) }}</span>
 						<span v-if="selectedPoint.inside && selectedPoint.count > 1" class="map-chip">Внутри: {{ selectedPoint.count }}</span>
 						<span v-if="selectedPoint.isPts" class="map-chip map-chip-pts">Новое на PTS</span>
-						<span v-if="selectedPoint.collected" class="map-chip"><Icon :icon="faCheck" /> Собрано</span>
 					</div>
 
 					<p v-if="selectedPoint.inside" class="map-card-note">Точка стоит у входа в помещение.</p>
 
-					<dl v-if="selectedPoint.id === COORDINATE_POINT_ID && coordinatePoint" class="map-card-details">
-						<dt>Координаты</dt>
-						<dd>{{ coordinates(coordinatePoint) }}</dd>
-					</dl>
-
-					<dl v-if="selectedPoint.formId" class="map-card-details">
-						<dt>Form ID</dt>
-						<dd><code>{{ selectedPoint.formId }}</code></dd>
+					<dl v-if="selectedPoint.placeNameRu || selectedPoint.itemFormIds || selectedPoint.formId || (selectedPoint.id === COORDINATE_POINT_ID && coordinatePoint)" class="map-card-details">
+						<template v-if="selectedPoint.placeNameRu">
+							<dt>{{ selectedPoint.inside ? 'Помещение' : 'Локация' }}</dt>
+							<dd>{{ selectedPoint.placeNameRu }}</dd>
+						</template>
+						<template v-if="selectedPoint.id === COORDINATE_POINT_ID && coordinatePoint">
+							<dt>Координаты</dt>
+							<dd>{{ coordinates(coordinatePoint) }}</dd>
+						</template>
+						<template v-else-if="selectedPoint.itemFormIds && mapToWorld(selectedPoint)">
+							<dt>Координаты</dt>
+							<dd>{{ coordinates(mapToWorld(selectedPoint)!) }}</dd>
+						</template>
+						<template v-if="selectedPoint.itemFormIds">
+							<dt>Form ID</dt>
+							<dd><code>{{ selectedPoint.itemFormIds.join(', ') }}</code></dd>
+						</template>
+						<template v-else-if="selectedPoint.formId">
+							<dt>Form ID</dt>
+							<dd><code>{{ selectedPoint.formId }}</code></dd>
+						</template>
 					</dl>
 				</template>
+
+				<label v-if="selectedPoint?.layerId" class="map-collected">
+					<input type="checkbox" class="map-collected-input" :checked="selectedPoint.collected" @change="toggleCollected(selectedPoint)">
+					<span class="map-collected-box"><Icon :icon="faCheck" /></span>
+					Собрано
+				</label>
 
 				<div v-if="isCollectedNoticeShown && selectedPoint?.collected" class="alert alert-info map-card-alert" role="alert">
 					<strong>Внимание!</strong> Отметки хранятся только в этом браузере. Не очищайте кэш и данные сайта, иначе они пропадут.
@@ -1260,11 +1395,7 @@ useHead(headInput);
 				</div>
 
 				<div class="map-card-actions">
-					<button v-if="selectedPoint?.layerId" type="button" class="btn btn-primary btn-sm map-card-action" @click="toggleCollected(selectedPoint)">
-						<Icon :icon="selectedPoint.collected ? faXmark : faCheck" />
-						{{ selectedPoint.collected ? 'Снять отметку' : 'Отметить собранным' }}
-					</button>
-					<button type="button" class="btn btn-sm map-card-action" :class="selectedPoint?.layerId ? 'btn-outline-secondary' : 'btn-primary'" @click="copyLink">
+					<button type="button" class="btn btn-primary btn-sm map-card-action" @click="copyLink">
 						<Icon :icon="faLink" />
 						{{ linkCopied ? 'Ссылка скопирована' : 'Скопировать ссылку' }}
 					</button>
@@ -1641,6 +1772,52 @@ $pts-bg: #a2295f;
 	}
 }
 
+.map-reset-collected {
+	position: relative;
+	margin-top: 0.5rem;
+	font-size: 0.85rem;
+}
+
+.map-confirm {
+	position: absolute;
+	bottom: calc(100% + 10px);
+	left: -0.5rem;
+	z-index: 5;
+	width: 16rem;
+	padding: 0.75rem;
+	border: 1px solid $line;
+	border-radius: 8px;
+	background: $field-bg;
+	box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.45);
+
+	// The arrow: the outline's color, then the fill 1px higher
+	&::before,
+	&::after {
+		content: '';
+		position: absolute;
+		top: 100%;
+		left: 1.5rem;
+		border: 7px solid transparent;
+		border-top-color: $line;
+	}
+
+	&::after {
+		margin-top: -1px;
+		border-top-color: $field-bg;
+	}
+}
+
+.map-confirm-text {
+	margin: 0 0 0.65rem;
+	color: var(--bs-body-color);
+	line-height: 1.4;
+}
+
+.map-confirm-actions {
+	display: flex;
+	gap: 0.5rem;
+}
+
 .map-hint {
 	margin: 0.6rem 0 0;
 	font-size: 0.85rem;
@@ -1895,6 +2072,90 @@ $pts-bg: #a2295f;
 	display: none;
 }
 
+.map-popup {
+	@include map-floating;
+	position: relative;
+	width: max-content;
+	min-width: 13rem;
+	max-width: 18rem;
+	padding: 0.6rem 0.75rem 0.75rem;
+	border-radius: var(--bs-block-border-radius);
+	// Cast away from the point: towards it, it would darken the point the popup is for
+	box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.5);
+	font-size: 0.875rem;
+
+	&::after {
+		content: '';
+		position: absolute;
+		top: 100%;
+		left: 50%;
+		margin-left: -7px;
+		border: 7px solid transparent;
+		border-top-color: var(--bs-block-bg);
+	}
+}
+
+.map-popup.below {
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+
+	&::after {
+		top: auto;
+		bottom: 100%;
+		border-top-color: transparent;
+		border-bottom-color: var(--bs-block-bg);
+	}
+}
+
+.map-popup-head {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.map-popup-name {
+	flex: 1;
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.map-popup-info {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	// A finger-sized target that doesn't grow the header
+	width: 2rem;
+	height: 2rem;
+	margin: -0.45rem -0.55rem -0.45rem 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: $muted;
+	font-size: 1rem;
+	line-height: 1;
+	transition: color 0.15s;
+
+	&:hover {
+		color: var(--bs-body-color);
+	}
+}
+
+.map-popup-count {
+	color: $muted;
+	font-weight: 400;
+	white-space: nowrap;
+}
+
+.map-popup-place {
+	margin-top: 0.2rem;
+	color: $muted;
+	font-size: 0.8rem;
+}
+
+.map-popup-alert {
+	margin: 0.6rem 0 0;
+}
+
 .map-card {
 	@include map-floating;
 	position: absolute;
@@ -2012,6 +2273,71 @@ $pts-bg: #a2295f;
 	display: inline-flex;
 	align-items: center;
 	gap: 0.5rem;
+}
+
+.map-collected {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+	margin-bottom: 0.75rem;
+	padding: 0.6rem 0.75rem;
+	border: 1px solid $line;
+	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.02);
+	color: var(--bs-body-color);
+	font-size: 0.875rem;
+	cursor: pointer;
+	user-select: none;
+	transition: background-color 0.15s;
+
+	&:hover {
+		background: $field-hover-bg;
+	}
+}
+
+// The native box can't be styled; it stays for the keyboard and screen readers
+.map-collected-input {
+	position: absolute;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.map-collected-box {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: 1.125rem;
+	height: 1.125rem;
+	border: 2px solid $muted;
+	border-radius: 4px;
+	color: #000;
+	font-size: 0.7rem;
+	transition: background-color 0.15s, border-color 0.15s;
+
+	svg {
+		visibility: hidden;
+	}
+
+	.map-collected-input:checked + & {
+		border-color: var(--bs-primary);
+		background: var(--bs-primary);
+
+		svg {
+			visibility: visible;
+		}
+	}
+
+	.map-collected-input:focus-visible + & {
+		outline: 2px solid var(--bs-primary);
+		outline-offset: 2px;
+	}
+}
+
+.map-popup-collected {
+	margin: 0.6rem 0 0;
+	padding: 0.45rem 0.6rem;
 }
 
 .map-card-actions {

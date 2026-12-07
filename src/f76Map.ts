@@ -23,6 +23,10 @@ export interface F76MapPoint {
 	collected: boolean;
 	// Creatures: the chance this species appears at the spawn point, 0–1
 	chance?: number;
+	// Found items: what their card shows besides
+	nameEn?: string;
+	category?: string;
+	itemFormIds?: string[];
 }
 
 // An area drawn over the map; color indexes ZONE_COLORS
@@ -59,6 +63,16 @@ const LAYER_COLOR_INDEX: Record<string, number> = {
 	'animal-taming': 4,
 	'vendors': 5,
 	'abraxodyne-intel': 6,
+};
+
+// Names of the collectable objects: one copy in its popup and card, several (the layer list, an interior with
+// copies) in the plural. The game names only some of them, and in one number or the other.
+export const COLLECTABLE_NAMES: Record<string, { one: string; many: string }> = {
+	'bobbleheads': { one: 'Пупс', many: 'Пупсы' },
+	'magazines': { one: 'Журнал', many: 'Журналы' },
+	'pint-sized-slasher-masks': { one: 'Маска Крохотного Убивца', many: 'Маски Крохотного Убивца' },
+	'abraxodyne-intel': { one: 'Кейс «Абраксодин»', many: 'Кейсы «Абраксодин»' },
+	'brains-in-jars': { one: 'Мозг в банке', many: 'Мозги в банках' },
 };
 
 // Layers without a fixed color take the layer colors in list order

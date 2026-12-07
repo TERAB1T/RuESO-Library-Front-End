@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
 import 'ol/ol.css';
 
 import type OlMap from 'ol/Map';
@@ -27,6 +27,8 @@ const props = defineProps<{
 	showLabels: boolean;
 	// Pixels of the map's left edge under the page's panel: the view keeps its center clear of them
 	coveredLeft: number;
+	// Where the popup slot opens, over or under the selected point (drawn without its pin then); null hides it
+	popupAt: { mapX: number; mapY: number } | null;
 }>();
 
 const emit = defineEmits<{
@@ -67,6 +69,12 @@ interface IconAtlas {
 }
 
 const container = ref<HTMLDivElement>();
+const popup = ref<HTMLDivElement>();
+let popupOverlay: import('ol/Overlay').default | null = null;
+// Until the overlay takes the slot, its content would render as a block in the map's corner
+const popupReady = ref(false);
+// Under the point instead of above, where there's no room above
+const popupBelow = ref(false);
 const tooltip = ref<{ text: string; x: number; y: number } | null>(null);
 const pointName = (point: F76MapPoint) => point.chance == null ? point.name : `${point.name}, шанс ${formatChance(point.chance)}`;
 // Region names show on the zoomed-out map only, like location names show zoomed in
@@ -217,6 +225,61 @@ const iconScale = (resolution: number) => {
 	return s0;
 };
 
+// Room kept around the popup: the map's edge, the page's panel on the left, the map buttons on the right
+const POPUP_MARGIN = 16;
+const POPUP_RIGHT_CLEAR = 64;
+// From the point's center to the arrow's tip: a few pixels over the selected point's 9px circle
+const POPUP_GAP = 16;
+
+// The site's header sticks over the map once the page scrolls
+const visibleTop = (area: DOMRect) => Math.max(area.top, document.querySelector('.navbar')?.getBoundingClientRect().bottom ?? 0);
+
+const placePopup = () => {
+	const at = props.popupAt;
+	const box = popup.value?.firstElementChild?.getBoundingClientRect();
+	const area = container.value?.getBoundingClientRect();
+	if (!map || !popupOverlay || !at || !box || !area) return;
+	const [, y] = map.getPixelFromCoordinate([at.mapX, MAP_SIZE - at.mapY]) as [number, number];
+	popupBelow.value = area.top + y - POPUP_GAP - box.height < visibleTop(area) + POPUP_MARGIN;
+	popupOverlay.setPositioning(popupBelow.value ? 'top-center' : 'bottom-center');
+	popupOverlay.setOffset([0, popupBelow.value ? POPUP_GAP : -POPUP_GAP]);
+};
+
+// A pan waiting for the view's animation (the ?m= flight) to end; a drag or the wheel meanwhile cancels it
+let panAfterMove = false;
+let popupResize: ResizeObserver | null = null;
+
+// Not the overlay's autoPan: it ignores the panel and the buttons over the map, and it would fight a flyTo
+const panToPopup = () => {
+	const view = map?.getView();
+	if (!view || !props.popupAt) return;
+	if (view.getAnimating()) {
+		panAfterMove = true;
+		return;
+	}
+	placePopup();
+	const box = popup.value?.firstElementChild?.getBoundingClientRect();
+	const area = container.value?.getBoundingClientRect();
+	if (!box || !area) return;
+	const left = area.left + props.coveredLeft + POPUP_MARGIN;
+	const right = area.right - POPUP_RIGHT_CLEAR;
+	const top = visibleTop(area) + POPUP_MARGIN;
+	const bottom = area.bottom - POPUP_MARGIN;
+	const dx = box.left < left ? box.left - left : box.right > right ? box.right - right : 0;
+	const dy = box.top < top ? box.top - top : box.bottom > bottom ? box.bottom - bottom : 0;
+	if (!dx && !dy) return;
+	const resolution = view.getResolution()!;
+	const [x, y] = view.getCenter()!;
+	view.animate({ center: [x! + dx * resolution, y! - dy * resolution], duration: 200 });
+};
+
+const setPopup = () => {
+	const at = props.popupAt;
+	popupOverlay?.setPosition(at ? [at.mapX, MAP_SIZE - at.mapY] : undefined);
+	selectedLayer?.changed();
+	if (at) panToPopup();
+};
+
 const updateSelected = () => {
 	const source = selectedLayer?.getSource();
 	if (!source) return;
@@ -318,14 +381,20 @@ onMounted(async () => {
 		const point = marker
 			? new Style({ image: new Icon({ src: iconUrl(marker.icon), scale }) })
 			: new Style({
-				image: new CircleStyle({ radius: 9, fill: new Fill({ color: POINT_COLORS[object!.colorIndex] }), stroke: new Stroke({ color: 'rgba(10, 18, 24, 0.9)', width: 2 }) }),
+				image: new CircleStyle({
+					radius: 9,
+					// Faded like on the point layer below, or a point marked collected would look untouched until deselected
+					fill: new Fill({ color: POINT_COLORS[object!.colorIndex] + (object!.collected ? '4d' : '') }),
+					stroke: new Stroke({ color: `rgba(10, 18, 24, ${object!.collected ? 0.27 : 0.9})`, width: 2 }),
+				}),
 			});
 		const halfHeight = marker ? 12 * scale : 9;
 		const pin = new Style({
 			image: new Icon({ src: PIN_SVG, anchor: [0.5, 1], displacement: [0, halfHeight - 2], opacity: highlight ? 0.55 : 1 }),
 			zIndex: 1,
 		});
-		return [point, pin];
+		// The popup's arrow points at the selected point itself
+		return props.popupAt && !highlight ? [point] : [point, pin];
 	};
 
 	const labelStyles = new globalThis.Map<string, InstanceType<typeof Style>>();
@@ -453,8 +522,10 @@ onMounted(async () => {
 	const hitOptions = { layerFilter: (layer: unknown) => layer === markerLayer || layer === objectLayer };
 
 	olMap.on('pointermove', event => {
-		if (event.dragging) {
+		// The map still gets moves over the popup and would name the points hidden under it
+		if (event.dragging || popup.value?.contains(event.originalEvent.target as Node)) {
 			tooltip.value = null;
+			container.value!.style.cursor = '';
 			return;
 		}
 		const feature = olMap.forEachFeatureAtPixel(event.pixel, f => f, hitOptions);
@@ -465,6 +536,8 @@ onMounted(async () => {
 		// The name where the label layer is off or zoomed out past; a label hidden by declutter still gets no tooltip
 		const labelShown = props.showLabels && olMap.getView().getResolution()! <= LABEL_MAX_RESOLUTION;
 		if (marker) tooltip.value = labelShown ? null : { text: marker.nameRu, x, y };
+		// The open popup already names its point, and the tooltip would cover it
+		else if (object && props.popupAt && object.id === props.selectedId) tooltip.value = null;
 		else if (object) tooltip.value = { text: object.placeNameRu ? `${pointName(object)} — ${object.placeNameRu}` : pointName(object), x, y };
 		else if (props.zones.length || props.overlayZones.length) {
 			// The topmost area with something to say. Not forEachFeatureAtPixel: WebGL hit detection gives only the
@@ -488,8 +561,33 @@ onMounted(async () => {
 	// iOS Safari zooms the page on a pinch whatever touch-action says
 	container.value.addEventListener('gesturestart', event => event.preventDefault());
 
+	popupOverlay = new Overlay({
+		element: popup.value,
+		positioning: 'bottom-center',
+		offset: [0, -POPUP_GAP],
+	});
+	olMap.addOverlay(popupOverlay);
+	popupReady.value = true;
+
+	olMap.on('moveend', () => {
+		if (panAfterMove) {
+			panAfterMove = false;
+			panToPopup();
+		}
+		else if (props.popupAt) placePopup();
+	});
+	olMap.on('pointerdrag', () => { panAfterMove = false; });
+	container.value.addEventListener('wheel', () => { panAfterMove = false; }, { passive: true });
+	// The content changes under the same point (the first mark's notice): the popup grows past the edge
+	popupResize = new ResizeObserver(() => {
+		if (props.popupAt && popup.value?.firstElementChild) panToPopup();
+	});
+	popupResize.observe(popup.value!);
+
 	olMap.on('click', event => {
 		const feature = olMap.forEachFeatureAtPixel(event.pixel, f => f, hitOptions);
+		// Else the hover tooltip stays over the popup the click opens until the pointer moves
+		tooltip.value = null;
 		emit('select', (feature?.getId() as string | undefined) ?? null);
 	});
 
@@ -498,10 +596,14 @@ onMounted(async () => {
 	olMap.once('rendercomplete', () => prefetchStyle(props.mapStyle));
 
 	emit('ready');
+	// After 'ready': the page flies to a point from the URL then, and the popup waits for the flight to end before panning
+	await nextTick();
+	if (!disposed) setPopup();
 });
 
 onBeforeUnmount(() => {
 	disposed = true;
+	popupResize?.disconnect();
 	map?.setTarget(undefined);
 	// Map.dispose leaves its layers alone: each WebGL layer holds a context and GPU buffers until disposed
 	for (const layer of map?.getAllLayers() ?? []) layer.dispose();
@@ -546,9 +648,13 @@ watch(() => props.overlayZones, (zones, previous) => {
 watch(() => props.regionLabels, setRegionLabels);
 
 watch(() => [props.selectedId, props.highlightId], updateSelected);
+// By value: marking the point collected rebuilds it, and a new position would pan the map again.
+// After the render: the pan measures the popup's new content
+watch(() => props.popupAt && `${props.popupAt.mapX},${props.popupAt.mapY}`, setPopup, { flush: 'post' });
 
 watch(() => props.coveredLeft, covered => {
 	if (map) map.getView().padding = [0, 0, 0, covered];
+	panToPopup();
 });
 
 watch(() => props.showIcons, show => markerLayer?.setVisible(show));
@@ -574,6 +680,7 @@ defineExpose({ flyTo, zoomBy, resetView, prefetchStyle });
 <template>
 	<div class="map-canvas" :class="{ 'hide-regions': !showRegions }" :style="{ '--region-scale': regionScale }">
 		<div ref="container" class="map-target"></div>
+		<div ref="popup" @pointerenter="tooltip = null"><slot v-if="popupReady" name="popup" :below="popupBelow" /></div>
 		<div v-if="tooltip" class="map-tooltip" :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }">{{ tooltip.text }}</div>
 	</div>
 </template>

@@ -890,7 +890,7 @@ export interface F76MapMarkerArea {
 
 // Point: [mapX, mapY, itemIndex, placeIndex (-1 — wilderness), count, inside (0/1), isPts (0/1)]
 export interface F76MapItemPoints {
-	items: F76MapItemSummary[];
+	items: F76MapFoundItem[];
 	places: { formId: string; nameEn: string; nameRu: string }[];
 	// [mapX, mapY, item, place, count, inside, isPts, chance (creatures only)]
 	points: [number, number, number, number, number, number, number, number?][];
@@ -912,4 +912,10 @@ export interface F76MapItemSummary {
 	nameEn: string;
 	nameRu: string;
 	count: number;
+}
+
+export interface F76MapFoundItem extends F76MapItemSummary {
+	category: string;
+	// Several when same-named records are merged into one item; a point doesn't tell which of them it is
+	formIds: string[];
 }
