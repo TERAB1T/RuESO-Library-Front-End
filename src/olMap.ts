@@ -21,3 +21,4 @@ export { default as Stroke } from 'ol/style/Stroke';
 export { default as CircleStyle } from 'ol/style/Circle';
 export { default as MouseWheelZoom } from 'ol/interaction/MouseWheelZoom';
 export { default as ViewHint } from 'ol/ViewHint';
+export { DEVICE_PIXEL_RATIO } from 'ol/has';

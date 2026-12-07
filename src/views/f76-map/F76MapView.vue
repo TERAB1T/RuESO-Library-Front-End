@@ -150,7 +150,7 @@ const onDocumentKeydown = (e: KeyboardEvent) => {
 	const target = e.target as Node;
 	if (searchBox.value?.contains(target) || styleMenu.value?.contains(target)) return;
 	if (isResetCollectedAsked.value) cancelResetCollected();
-	else if (isPointPopup.value || isCardShown.value) closeCard();
+	else if (isPointPopup.value || isCardShown.value || selectedGroup.value) closeCard();
 };
 
 const normalize = (s: string) => s.toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/["«»“”'’]/g, '');
@@ -308,6 +308,10 @@ const openPointDetails = async () => {
 	// The popup with the focused button is gone: the focus moves into the card
 	await nextTick();
 	cardClose.value?.focus();
+};
+const openGroupPoint = (point: F76MapPoint) => {
+	selectMarker(point.id);
+	openPointDetails();
 };
 const layerColor = (id: string) => {
 	const layer = layers.value.find(l => l.id === id);
@@ -610,6 +614,7 @@ const coordinatePoints = computed((): F76MapPoint[] => {
 		colorIndex: COORDINATE_COLOR,
 		layerId: null,
 		collected: false,
+		alone: true,
 	}];
 });
 
@@ -622,6 +627,47 @@ const selectedPoint = computed(() => selected.value ? null : points.value.find(o
 const isPointDetailsOpen = ref(false);
 const isPointPopup = computed(() => !!selectedPoint.value?.layerId && !isPointDetailsOpen.value);
 const isCardShown = computed(() => !!(selected.value || selectedPoint.value) && !isPointPopup.value);
+
+// Points under one numbered circle that no zoom separates, listed in the popup at the circle
+const selectedGroup = ref<{ ids: string[]; mapX: number; mapY: number } | null>(null);
+const groupPoints = computed(() => {
+	const ids = new Set(selectedGroup.value?.ids);
+	return ids.size ? points.value.filter(p => ids.has(p.id)) : [];
+});
+const groupCopies = (ps: F76MapPoint[]) => ps.reduce((sum, p) => sum + p.count, 0);
+const pointsName = (ps: F76MapPoint[]) => {
+	const layerId = ps[0]?.layerId;
+	if (layerId && COLLECTABLE_NAMES[layerId]) return COLLECTABLE_NAMES[layerId].many;
+	const names = [...new Set(ps.map(p => p.name))];
+	return names.length === 1 ? names[0]! : ps[0]?.group ?? names.join(', ');
+};
+const groupTitle = (ps: F76MapPoint[]) => `${pointsName(ps)} (${groupCopies(ps)} шт.)`;
+// The same place for all is said once, under the title
+const groupPlace = computed(() => {
+	const places = new Set(groupPoints.value.map(pointPlace));
+	return places.size === 1 ? [...places][0] : null;
+});
+// Collectables one row each, to mark one by one; the same item in the same place is one row
+const groupRows = computed(() => {
+	const rows: { point: F76MapPoint; count: number }[] = [];
+	for (const p of groupPoints.value) {
+		const same = !p.layerId && rows.find(r => r.point.name === p.name && r.point.placeNameRu === p.placeNameRu);
+		if (same) same.count += p.count;
+		else rows.push({ point: p, count: p.count });
+	}
+	return rows;
+});
+// Collectables without names of their own (a layer point gets a group only with its own name): the title already says
+// what they are, so a row is just the checkbox, numbered to tell it apart on hover
+const isGroupUnnamed = computed(() => groupPoints.value.every(p => p.layerId && !p.group));
+const openGroup =(ids: string[], at: { mapX: number; mapY: number }) => {
+	selectMarker(null);
+	selectedGroup.value = { ids, ...at };
+};
+// A layer turned off takes its points out of the list
+watch(groupPoints, ps => {
+	if (selectedGroup.value && !ps.length) selectedGroup.value = null;
+});
 // The card opening where the open legend would go under it (phone, narrow window with the panel open): the legend folds
 watch(isCardShown, isCardOpen => {
 	if (isCardOpen && (isMobile.value || (isNarrow.value && !isPanelCollapsed.value))) isLegendOpen.value = false;
@@ -649,10 +695,12 @@ const updateQuery = () => {
 };
 
 const selectMarker = (formId: string | null, fly = false) => {
-	if (formId !== selectedId.value) {
+	// A group's popup has no selected id, but it is left all the same
+	if (formId !== selectedId.value || selectedGroup.value) {
 		isPointDetailsOpen.value = false;
 		isCollectedNoticeShown.value = false;
 	}
+	selectedGroup.value = null;
 	selectedId.value = formId;
 	// The user's choice wins over a selection still waiting from the URL
 	pendingSelect = null;
@@ -679,6 +727,8 @@ const closeCard = () => {
 
 const setRegion = (formId: string | null) => {
 	regionId.value = formId;
+	// The region filter takes some of its points away, and its circle may be drawn elsewhere or not at all
+	selectedGroup.value = null;
 	if (selected.value && regionId.value && selected.value.regionFormId !== regionId.value) selectedId.value = null;
 	updateQuery();
 };
@@ -1242,8 +1292,10 @@ useHead(headInput);
 				:show-icons="showIcons"
 				:show-labels="showLabels"
 				:covered-left="coveredLeft"
-				:popup-at="isPointPopup ? selectedPoint : null"
+				:popup-at="selectedGroup ?? (isPointPopup ? selectedPoint : null)"
+				:group-title="groupTitle"
 				@select="id => id ? selectMarker(id) : closeCard()"
+				@select-group="openGroup"
 				@ready="onCanvasReady"
 			>
 				<template #popup="{ below }">
@@ -1263,6 +1315,36 @@ useHead(headInput);
 						<div v-if="isCollectedNoticeShown && selectedPoint.collected" class="alert alert-info map-card-alert map-popup-alert" role="alert">
 							<strong>Внимание!</strong> Отметки хранятся только в этом браузере. Не очищайте кэш и данные сайта, иначе они пропадут.
 							<button type="button" class="btn btn-primary btn-sm" @click="acceptCollectedNotice(); closeCard()">Понятно</button>
+						</div>
+					</div>
+					<div v-else-if="selectedGroup && groupPoints.length" class="map-popup" :class="{ below }" role="dialog" :aria-label="groupTitle(groupPoints)">
+						<div class="map-popup-head">
+							<span class="map-popup-name">{{ pointsName(groupPoints) }}<span class="map-popup-count"> ({{ groupCopies(groupPoints) }} шт.)</span></span>
+						</div>
+						<div v-if="groupPlace" class="map-popup-place">{{ groupPlace }}</div>
+						<ul class="map-popup-list">
+							<li v-for="({ point, count }, i) in groupRows" :key="point.id" class="map-popup-row" @mouseenter="highlightId = point.id" @mouseleave="highlightId = null">
+								<label v-if="point.layerId" class="map-collected map-popup-collected">
+									<input type="checkbox" class="map-collected-input" :checked="point.collected" @change="toggleCollected(point)">
+									<span class="map-collected-box"><Icon :icon="faCheck" /></span>
+									<span>
+										{{ isGroupUnnamed ? 'Собрано' : point.name }}<span v-if="count > 1" class="map-popup-count"> ({{ count }} шт.)</span>
+										<span v-if="!groupPlace && pointPlace(point)" class="map-popup-place">{{ pointPlace(point) }}</span>
+									</span>
+									<span v-if="isGroupUnnamed" class="map-popup-index">№ {{ i + 1 }}</span>
+								</label>
+								<button v-else type="button" class="map-popup-row-link" @click="openGroupPoint(point)">
+									{{ point.name }}<span v-if="count > 1" class="map-popup-count"> ({{ count }} шт.)</span>
+									<span v-if="!groupPlace && pointPlace(point)" class="map-popup-place">{{ pointPlace(point) }}</span>
+								</button>
+								<button v-if="point.layerId" type="button" class="map-popup-info" :aria-label="`Подробнее: ${point.name}, № ${i + 1}`" title="Подробнее" @click="openGroupPoint(point)">
+									<Icon :icon="faCircleInfo" />
+								</button>
+							</li>
+						</ul>
+						<div v-if="isCollectedNoticeShown" class="alert alert-info map-card-alert map-popup-alert" role="alert">
+							<strong>Внимание!</strong> Отметки хранятся только в этом браузере. Не очищайте кэш и данные сайта, иначе они пропадут.
+							<button type="button" class="btn btn-primary btn-sm" @click="acceptCollectedNotice">Понятно</button>
 						</div>
 					</div>
 				</template>
@@ -2338,6 +2420,59 @@ $pts-bg: #a2295f;
 .map-popup-collected {
 	margin: 0.6rem 0 0;
 	padding: 0.45rem 0.6rem;
+}
+
+.map-popup-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+	max-height: 16rem;
+	margin: 0.6rem 0 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+
+.map-popup-row {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+
+	.map-popup-collected {
+		flex: 1;
+		margin: 0;
+	}
+
+	.map-popup-info {
+		margin: 0;
+	}
+
+	.map-popup-place {
+		display: block;
+		margin-top: 0.1rem;
+	}
+}
+
+.map-popup-index {
+	margin-left: auto;
+	color: $muted;
+	font-size: 0.8rem;
+	white-space: nowrap;
+}
+
+.map-popup-row-link {
+	flex: 1;
+	padding: 0.45rem 0.6rem;
+	border: 1px solid $line;
+	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.02);
+	color: var(--bs-body-color);
+	text-align: left;
+	transition: background-color 0.15s;
+
+	&:hover {
+		background: $field-hover-bg;
+	}
 }
 
 .map-card-actions {

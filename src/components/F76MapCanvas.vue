@@ -29,10 +29,14 @@ const props = defineProps<{
 	coveredLeft: number;
 	// Where the popup slot opens, over or under the selected point (drawn without its pin then); null hides it
 	popupAt: { mapX: number; mapY: number } | null;
+	// What a numbered circle of several points is called, with the number of copies
+	groupTitle: (points: F76MapPoint[]) => string;
 }>();
 
 const emit = defineEmits<{
 	select: [formId: string | null];
+	// Points drawn as one numbered circle that no zoom separates: the page lists them in the popup at `at`
+	selectGroup: [ids: string[], at: { mapX: number; mapY: number }];
 	ready: [];
 }>();
 
@@ -52,6 +56,9 @@ const WHEEL_PIXELS_PER_ZOOM = 300;
 const WHEEL_EASE_MS = 90;
 // Icon scale by resolution, like in game: small on the whole map, full size up close (1 = 24px icon).
 const ICON_SCALE_STOPS: [number, number][] = [[0.25, 1.5], [0.5, 1.35], [1, 1.1], [2, 0.9], [4, 0.73], [8, 0.59], [16, 0.48]];
+// Layer point radius in pixels by resolution; a numbered circle is this much bigger to fit its number
+const POINT_RADIUS_STOPS: [number, number][] = [[0.25, 9], [1, 7], [4, 5], [16, 4]];
+const GROUP_RADIUS_EXTRA = 4;
 
 const ASSETS = '/public/img/f76/map';
 const tileUrl = (style: F76MapStyle, z: number | string, x: number | string, y: number | string) => `${ASSETS}/tiles/${style}/${z}/${x}/${y}.webp`;
@@ -90,6 +97,8 @@ let atlas: IconAtlas | null = null;
 const tileLayers = new Map<F76MapStyle, TileLayerType>();
 let markerLayer: WebGLVectorLayer | null = null;
 let objectLayer: WebGLVectorLayer | null = null;
+// WebGL draws no text: numbered circles (grouped points, interiors with several copies) are a canvas layer
+let numberLayer: VectorLayer | null = null;
 let zoneLayer: WebGLVectorLayer | null = null;
 let overlayZoneLayer: WebGLVectorLayer | null = null;
 let zoneLabelLayer: VectorLayer | null = null;
@@ -148,16 +157,48 @@ const setLayerMarkers = (layer: VectorLayer | WebGLVectorLayer | null, markers: 
 	source.addFeatures(buildFeatures(markers, layer === markerLayer));
 };
 
+// Points that overlap at the current zoom are drawn as one circle with the number of copies there;
+// a point with several copies (an interior's entrance) gets its number too
+let groupedResolution = 0;
+// The last grouping by point ids: a mark collected rebuilds the points, but the same points at the same zoom
+// group the same way, and grouping a big junk search takes up to ~100 ms
+let groupedIds = '';
+let groupedLayout: string[][] = [];
 const setLayerObjects = (objects: F76MapPoint[]) => {
 	const source = objectLayer?.getSource();
-	if (!source) return;
+	const numbers = numberLayer?.getSource();
+	const resolution = map?.getView().getResolution();
+	if (!source || !numbers || !resolution) return;
+	const ids = objects.map(o => o.id).join(',');
+	let groups: F76MapPoint[][];
+	if (resolution === groupedResolution && ids === groupedIds) {
+		const byId = new Map(objects.map(o => [o.id, o]));
+		groups = groupedLayout.map(group => group.map(id => byId.get(id)!));
+	}
+	else {
+		groups = groupPoints(objects, resolution);
+		groupedResolution = resolution;
+		groupedIds = ids;
+		groupedLayout = groups.map(group => group.map(p => p.id));
+	}
+	const features: Feature[] = [];
+	const numberFeatures: Feature[] = [];
+	for (const group of groups) {
+		const single = group.length === 1 ? group[0]! : null;
+		const { mapX, mapY } = single ?? groupCenter(group);
+		const feature = new FeatureClass!({ geometry: new PointClass!([mapX, MAP_SIZE - mapY]) });
+		if (single) {
+			feature.setId(single.id);
+			feature.set('object', single);
+		}
+		else feature.set('group', group);
+		feature.setProperties({ color: group[0]!.colorIndex, collected: group.every(p => p.collected) ? 1 : 0, number: groupNumber(group), total: copies(group) });
+		(isNumbered(group) ? numberFeatures : features).push(feature);
+	}
 	source.clear(true);
-	source.addFeatures(objects.map(o => {
-		const feature = new FeatureClass!({ geometry: new PointClass!([o.mapX, MAP_SIZE - o.mapY]) });
-		feature.setId(o.id);
-		feature.setProperties({ object: o, color: o.colorIndex, collected: o.collected ? 1 : 0 });
-		return feature;
-	}));
+	source.addFeatures(features);
+	numbers.clear(true);
+	numbers.addFeatures(numberFeatures);
 };
 
 // Any change to a WebGL source rebuilds all its buffers: thousands of C.A.M.P. and water areas took ~200 ms
@@ -215,14 +256,76 @@ const setRegionLabels = (labels: F76MapMarker[]) => {
 	});
 };
 
-const iconScale = (resolution: number) => {
-	let [r0, s0] = ICON_SCALE_STOPS[0]!;
+// As the layers' ['interpolate', ['linear'], ['resolution'], ...stops]
+const interpolateStops = (stops: [number, number][], resolution: number) => {
+	let [r0, s0] = stops[0]!;
 	if (resolution <= r0) return s0;
-	for (const [r1, s1] of ICON_SCALE_STOPS) {
+	for (const [r1, s1] of stops) {
 		if (resolution <= r1) return s0 + (s1 - s0) * (resolution - r0) / (r1 - r0);
 		[r0, s0] = [r1, s1];
 	}
 	return s0;
+};
+const iconScale = (resolution: number) => interpolateStops(ICON_SCALE_STOPS, resolution);
+
+const copies = (points: F76MapPoint[]) => points.reduce((sum, p) => sum + p.count, 0);
+const isNumbered = (points: F76MapPoint[]) => points.length > 1 || points[0]!.count > 1;
+// Pixel radius of a numbered circle: wider for each digit past two (a junk search on the whole map gives thousands).
+// Sized by all copies, not the ones left: marking one collected must not move the circles around
+const numberedRadius = (resolution: number, total: number) =>
+	interpolateStops(POINT_RADIUS_STOPS, resolution) + GROUP_RADIUS_EXTRA + Math.max(0, String(total).length - 2) * 3.5;
+// Copies still to collect; once all are collected, all of them (the circle fades then)
+const groupNumber = (points: F76MapPoint[]) => copies(points.filter(p => !p.collected)) || copies(points);
+const groupCenter = (points: F76MapPoint[]) => ({
+	mapX: points.reduce((sum, p) => sum + p.mapX, 0) / points.length,
+	mapY: points.reduce((sum, p) => sum + p.mapY, 0) / points.length,
+});
+
+// Points of one color whose circles overlap at this resolution are drawn as one numbered circle at their center.
+// That circle is bigger and may then overlap a neighbour, so the merging repeats until no two circles overlap
+const groupPoints = (objects: F76MapPoint[], resolution: number) => {
+	const radius = interpolateStops(POINT_RADIUS_STOPS, resolution) * resolution;
+	// Cells as wide as the biggest circle's diameter: two overlapping circles are always in neighbouring cells
+	const cell = 2 * numberedRadius(resolution, copies(objects)) * resolution;
+	const radiusOf = (points: F76MapPoint[]) => isNumbered(points) ? numberedRadius(resolution, copies(points)) * resolution : radius;
+	const ungrouped = objects.filter(o => o.alone).map(o => [o]);
+	let groups = objects.filter(o => !o.alone).map(o => ({ points: [o], center: { mapX: o.mapX, mapY: o.mapY }, radius: radiusOf([o]) }));
+	for (let merged = true; merged;) {
+		merged = false;
+		const cells = new Map<number, typeof groups>();
+		const kept: typeof groups = [];
+		// Keys of color and cell in one number; the offsets keep cells off the map's edges positive
+		const key = (color: number, cx: number, cy: number) => (color * 8192 + cx + 4096) * 8192 + cy + 4096;
+		for (const g of groups) {
+			const cx = Math.floor(g.center.mapX / cell);
+			const cy = Math.floor(g.center.mapY / cell);
+			const color = g.points[0]!.colorIndex;
+			let into: (typeof groups)[number] | undefined;
+			for (let dx = -1; dx <= 1 && !into; dx++)
+				for (let dy = -1; dy <= 1 && !into; dy++)
+					into = cells.get(key(color, cx + dx, cy + dy))?.find(k => {
+						const x = k.center.mapX - g.center.mapX;
+						const y = k.center.mapY - g.center.mapY;
+						return x * x + y * y < (k.radius + g.radius) ** 2;
+					});
+			if (into) {
+				into.points.push(...g.points);
+				merged = true;
+				continue;
+			}
+			const cellKey = key(color, cx, cy);
+			const list = cells.get(cellKey);
+			if (list) list.push(g);
+			else cells.set(cellKey, [g]);
+			kept.push(g);
+		}
+		for (const g of kept) {
+			g.center = groupCenter(g.points);
+			g.radius = radiusOf(g.points);
+		}
+		groups = kept;
+	}
+	return [...groups.map(g => g.points), ...ungrouped];
 };
 
 // Room kept around the popup: the map's edge, the page's panel on the left, the map buttons on the right
@@ -280,6 +383,24 @@ const setPopup = () => {
 	if (at) panToPopup();
 };
 
+const isPopupAt = (p: { mapX: number; mapY: number }) => props.popupAt?.mapX === p.mapX && props.popupAt.mapY === p.mapY;
+
+// Zoom in just enough to split the circle; points that stay together even at the closest zoom are listed instead
+const openGroup = (group: F76MapPoint[]) => {
+	const view = map?.getView();
+	const resolution = view?.getResolution();
+	if (!view || !resolution) return;
+	const center = groupCenter(group);
+	const split = VIEW_RESOLUTIONS.find(r => r < resolution * 0.99 && groupPoints(group, r).length > 1);
+	if (!split) {
+		emit('selectGroup', group.map(p => p.id), center);
+		return;
+	}
+	// Like a click on the empty map: whatever was open closes
+	emit('select', null);
+	view.animate({ center: [center.mapX, MAP_SIZE - center.mapY], resolution: split, duration: 400 });
+};
+
 const updateSelected = () => {
 	const source = selectedLayer?.getSource();
 	if (!source) return;
@@ -313,7 +434,7 @@ onMounted(async () => {
 	const {
 		Map, View, TileLayer, XYZ, TileGrid, Projection, VectorLayer: VectorLayerClass, WebGLVectorLayer: WebGLVectorLayerClass,
 		VectorSource, Feature: FeatureImport, Point, Polygon, Style, Icon, Text, Fill, Stroke, CircleStyle, Overlay,
-		MouseWheelZoom, ViewHint,
+		MouseWheelZoom, ViewHint, DEVICE_PIXEL_RATIO,
 	} = ol;
 	OverlayClass = Overlay;
 
@@ -352,11 +473,56 @@ onMounted(async () => {
 	objectLayer = new WebGLVectorLayerClass({
 		source: new VectorSource(),
 		style: {
-			'circle-radius': ['interpolate', ['linear'], ['resolution'], 0.25, 9, 1, 7, 4, 5, 16, 4],
+			'circle-radius': ['interpolate', ['linear'], ['resolution'], ...POINT_RADIUS_STOPS.flat()],
 			'circle-fill-color': ['match', ['get', 'color'], ...POINT_COLORS.flatMap((color, i) => [i, color]), '#ffffff'],
 			'circle-stroke-color': 'rgba(10, 18, 24, 0.9)',
 			'circle-stroke-width': 1.5,
 			'circle-opacity': ['match', ['get', 'collected'], 1, 0.3, 1],
+		},
+		zIndex: 3,
+	});
+	// Circle and number are one picture: drawn apart (WebGL circle, canvas text) the number sat up to a pixel off center
+	const numberStyles = new globalThis.Map<string, InstanceType<typeof Style>>();
+	numberLayer = new VectorLayerClass({
+		source: new VectorSource(),
+		style: (feature, resolution) => {
+			const number = feature.get('number') as number;
+			const color = feature.get('color') as number;
+			const collected = feature.get('collected') === 1;
+			// Half-pixel steps: a wheel zoom ends at any resolution, and each radius is a picture in the cache
+			const radius = Math.round(numberedRadius(resolution, feature.get('total') as number) * 2) / 2;
+			const bigFont = interpolateStops(POINT_RADIUS_STOPS, resolution) + GROUP_RADIUS_EXTRA >= 11;
+			const ratio = DEVICE_PIXEL_RATIO;
+			const key = `${number}|${color}|${collected}|${radius}|${bigFont}`;
+			let style = numberStyles.get(key);
+			if (!style) {
+				const stroke = 1.5;
+				const canvas = document.createElement('canvas');
+				// Whole device pixels, and the circle at the canvas' exact middle, where the icon is anchored
+				canvas.width = canvas.height = Math.ceil((radius + stroke) * 2 * ratio);
+				const middle = canvas.width / 2 / ratio;
+				const ctx = canvas.getContext('2d')!;
+				ctx.scale(ratio, ratio);
+				// Faded like a collected point on the WebGL layer
+				ctx.globalAlpha = collected ? 0.3 : 1;
+				ctx.beginPath();
+				ctx.arc(middle, middle, radius, 0, 2 * Math.PI);
+				ctx.fillStyle = POINT_COLORS[color] ?? '#ffffff';
+				ctx.fill();
+				ctx.lineWidth = stroke;
+				ctx.strokeStyle = 'rgba(10, 18, 24, 0.9)';
+				ctx.stroke();
+				ctx.globalAlpha = collected ? 0.45 : 1;
+				ctx.font = `700 ${bigFont ? 12 : 10}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+				ctx.textAlign = 'center';
+				ctx.fillStyle = '#0a1218';
+				// Centered by the digits' own ink: a 'middle' baseline centers the font's em box, and digits sit low in it
+				const ink = ctx.measureText(String(number));
+				ctx.fillText(String(number), middle, middle + (ink.actualBoundingBoxAscent - ink.actualBoundingBoxDescent) / 2);
+				style = new Style({ image: new Icon({ img: canvas, scale: 1 / ratio }) });
+				numberStyles.set(key, style);
+			}
+			return style;
 		},
 		zIndex: 3,
 	});
@@ -441,7 +607,7 @@ onMounted(async () => {
 		target: container.value,
 		// Zoom buttons are the page's own (see zoomBy/resetView)
 		controls: [],
-		layers: [...tileLayers.values(), zoneLayer, overlayZoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, zoneLabelLayer, selectedLayer, labelLayer],
+		layers: [...tileLayers.values(), zoneLayer, overlayZoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, numberLayer, zoneLabelLayer, selectedLayer, labelLayer],
 		view: new View({
 			projection,
 			center: [MAP_SIZE / 2, MAP_SIZE / 2],
@@ -519,7 +685,7 @@ onMounted(async () => {
 	updateSelected();
 
 	// Points lie on top of markers, so they win a hit
-	const hitOptions = { layerFilter: (layer: unknown) => layer === markerLayer || layer === objectLayer };
+	const hitOptions = { layerFilter: (layer: unknown) => layer === markerLayer || layer === objectLayer || layer === numberLayer };
 
 	olMap.on('pointermove', event => {
 		// The map still gets moves over the popup and would name the points hidden under it
@@ -532,6 +698,7 @@ onMounted(async () => {
 		container.value!.style.cursor = feature ? 'pointer' : '';
 		const marker = feature?.get('marker') as F76MapMarker | undefined;
 		const object = feature?.get('object') as F76MapPoint | undefined;
+		const group = feature?.get('group') as F76MapPoint[] | undefined;
 		const [x, y] = event.pixel as [number, number];
 		// The name where the label layer is off or zoomed out past; a label hidden by declutter still gets no tooltip
 		const labelShown = props.showLabels && olMap.getView().getResolution()! <= LABEL_MAX_RESOLUTION;
@@ -539,6 +706,7 @@ onMounted(async () => {
 		// The open popup already names its point, and the tooltip would cover it
 		else if (object && props.popupAt && object.id === props.selectedId) tooltip.value = null;
 		else if (object) tooltip.value = { text: object.placeNameRu ? `${pointName(object)} — ${object.placeNameRu}` : pointName(object), x, y };
+		else if (group && !isPopupAt(groupCenter(group))) tooltip.value = { text: props.groupTitle(group), x, y };
 		else if (props.zones.length || props.overlayZones.length) {
 			// The topmost area with something to say. Not forEachFeatureAtPixel: WebGL hit detection gives only the
 			// topmost area, and one without a tooltip (allowed C.A.M.P. zone, location outline) would hide the rest
@@ -570,6 +738,7 @@ onMounted(async () => {
 	popupReady.value = true;
 
 	olMap.on('moveend', () => {
+		if (view.getResolution() !== groupedResolution) setLayerObjects(props.objects);
 		if (panAfterMove) {
 			panAfterMove = false;
 			panToPopup();
@@ -588,7 +757,9 @@ onMounted(async () => {
 		const feature = olMap.forEachFeatureAtPixel(event.pixel, f => f, hitOptions);
 		// Else the hover tooltip stays over the popup the click opens until the pointer moves
 		tooltip.value = null;
-		emit('select', (feature?.getId() as string | undefined) ?? null);
+		const group = feature?.get('group') as F76MapPoint[] | undefined;
+		if (group) openGroup(group);
+		else emit('select', (feature?.getId() as string | undefined) ?? null);
 	});
 
 	// After the first frame: every tile of the current style. The other style is fetched only when the page

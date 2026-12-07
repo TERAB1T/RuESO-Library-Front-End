@@ -27,6 +27,8 @@ export interface F76MapPoint {
 	nameEn?: string;
 	category?: string;
 	itemFormIds?: string[];
+	// Never merged with others into a numbered circle (the typed coordinates: it may share a found item's color)
+	alone?: boolean;
 }
 
 // An area drawn over the map; color indexes ZONE_COLORS
