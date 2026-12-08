@@ -409,8 +409,16 @@ const updateSelected = () => {
 	for (const id of ids) {
 		const marker = props.markers.find(m => m.formId === id);
 		const object = marker ? undefined : props.objects.find(o => o.id === id);
+		// A point under a numbered circle: the pin goes over the circle, which stays visible with its number
+		const numbered = object && numberLayer?.getSource()?.getFeatures().find(f =>
+			(f.get('object') as F76MapPoint | undefined)?.id === id || (f.get('group') as F76MapPoint[] | undefined)?.some(p => p.id === id));
 		const feature = marker
 			? buildFeatures([marker], false)[0]!
+			: numbered ? new FeatureClass!({
+				geometry: numbered.getGeometry()!.clone(),
+				numberedTotal: numbered.get('total'),
+				numberedAt: groupCenter(numbered.get('group') ?? [numbered.get('object')]),
+			})
 			: object ? new FeatureClass!({ geometry: new PointClass!([object.mapX, MAP_SIZE - object.mapY]), object }) : null;
 		if (!feature) continue;
 		feature.set('highlight', id !== props.selectedId);
@@ -543,7 +551,15 @@ onMounted(async () => {
 		const marker = feature.get('marker') as F76MapMarker | undefined;
 		const object = feature.get('object') as F76MapPoint | undefined;
 		const highlight = feature.get('highlight') === true;
+		const numberedTotal = feature.get('numberedTotal') as number | undefined;
 		const scale = iconScale(resolution) * 1.3;
+		if (numberedTotal !== undefined) {
+			// A popup at the circle already points at it, whichever of its rows is hovered
+			if (isPopupAt(feature.get('numberedAt'))) return [];
+			return new Style({
+				image: new Icon({ src: PIN_SVG, anchor: [0.5, 1], displacement: [0, numberedRadius(resolution, numberedTotal) - 2], opacity: highlight ? 0.55 : 1 }),
+			});
+		}
 		const point = marker
 			? new Style({ image: new Icon({ src: iconUrl(marker.icon), scale }) })
 			: new Style({
@@ -738,7 +754,10 @@ onMounted(async () => {
 	popupReady.value = true;
 
 	olMap.on('moveend', () => {
-		if (view.getResolution() !== groupedResolution) setLayerObjects(props.objects);
+		if (view.getResolution() !== groupedResolution) {
+			setLayerObjects(props.objects);
+			updateSelected();
+		}
 		if (panAfterMove) {
 			panAfterMove = false;
 			panToPopup();

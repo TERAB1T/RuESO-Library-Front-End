@@ -309,8 +309,9 @@ const openPointDetails = async () => {
 	await nextTick();
 	cardClose.value?.focus();
 };
-const openGroupPoint = (point: F76MapPoint) => {
+const openGroupPoint = (point: F76MapPoint, ids: string[]) => {
 	selectMarker(point.id);
+	groupCardIds.value = ids;
 	openPointDetails();
 };
 const layerColor = (id: string) => {
@@ -627,6 +628,13 @@ const selectedPoint = computed(() => selected.value ? null : points.value.find(o
 const isPointDetailsOpen = ref(false);
 const isPointPopup = computed(() => !!selectedPoint.value?.layerId && !isPointDetailsOpen.value);
 const isCardShown = computed(() => !!(selected.value || selectedPoint.value) && !isPointPopup.value);
+// Opened from a numbered circle or a list row: the card stands for all the copies there, not just its own point's.
+// Counted from the points still shown: a spawn chance filter may hide some of them while the card is open
+const groupCardIds = ref<string[] | null>(null);
+const cardCopies = computed(() => {
+	const ids = new Set(groupCardIds.value);
+	return ids.size ? groupCopies(points.value.filter(p => ids.has(p.id))) : selectedPoint.value?.count ?? 1;
+});
 
 // Points under one numbered circle that no zoom separates, listed in the popup at the circle
 const selectedGroup = ref<{ ids: string[]; mapX: number; mapY: number } | null>(null);
@@ -647,20 +655,34 @@ const groupPlace = computed(() => {
 	const places = new Set(groupPoints.value.map(pointPlace));
 	return places.size === 1 ? [...places][0] : null;
 });
-// Collectables one row each, to mark one by one; the same item in the same place is one row
+// The same found item in the same place (and both inside or both outside): one row, one card
+const isSameItem = (a: F76MapPoint, b: F76MapPoint) => !a.layerId && !b.layerId && a.name === b.name && a.nameEn === b.nameEn
+	&& a.placeNameRu === b.placeNameRu && a.inside === b.inside;
+// Collectables one row each, to mark one by one
 const groupRows = computed(() => {
-	const rows: { point: F76MapPoint; count: number }[] = [];
+	const rows: { point: F76MapPoint; ids: string[]; count: number }[] = [];
 	for (const p of groupPoints.value) {
-		const same = !p.layerId && rows.find(r => r.point.name === p.name && r.point.placeNameRu === p.placeNameRu);
-		if (same) same.count += p.count;
-		else rows.push({ point: p, count: p.count });
+		const same = rows.find(r => isSameItem(r.point, p));
+		if (same) {
+			same.ids.push(p.id);
+			same.count += p.count;
+		}
+		else rows.push({ point: p, ids: [p.id], count: p.count });
 	}
 	return rows;
 });
 // Collectables without names of their own (a layer point gets a group only with its own name): the title already says
 // what they are, so a row is just the checkbox, numbered to tell it apart on hover
 const isGroupUnnamed = computed(() => groupPoints.value.every(p => p.layerId && !p.group));
-const openGroup =(ids: string[], at: { mapX: number; mapY: number }) => {
+const openGroup = (ids: string[], at: { mapX: number; mapY: number }) => {
+	const idSet = new Set(ids);
+	const ps = points.value.filter(p => idSet.has(p.id));
+	// One item in one place would be a list of one row: its card instead
+	const first = ps[0];
+	if (first && ps.every(p => isSameItem(first, p))) {
+		openGroupPoint(first, ids);
+		return;
+	}
 	selectMarker(null);
 	selectedGroup.value = { ids, ...at };
 };
@@ -701,6 +723,7 @@ const selectMarker = (formId: string | null, fly = false) => {
 		isCollectedNoticeShown.value = false;
 	}
 	selectedGroup.value = null;
+	groupCardIds.value = null;
 	selectedId.value = formId;
 	// The user's choice wins over a selection still waiting from the URL
 	pendingSelect = null;
@@ -1323,7 +1346,7 @@ useHead(headInput);
 						</div>
 						<div v-if="groupPlace" class="map-popup-place">{{ groupPlace }}</div>
 						<ul class="map-popup-list">
-							<li v-for="({ point, count }, i) in groupRows" :key="point.id" class="map-popup-row" @mouseenter="highlightId = point.id" @mouseleave="highlightId = null">
+							<li v-for="({ point, ids, count }, i) in groupRows" :key="point.id" class="map-popup-row" @mouseenter="highlightId = point.id" @mouseleave="highlightId = null">
 								<label v-if="point.layerId" class="map-collected map-popup-collected">
 									<input type="checkbox" class="map-collected-input" :checked="point.collected" @change="toggleCollected(point)">
 									<span class="map-collected-box"><Icon :icon="faCheck" /></span>
@@ -1333,11 +1356,11 @@ useHead(headInput);
 									</span>
 									<span v-if="isGroupUnnamed" class="map-popup-index">№ {{ i + 1 }}</span>
 								</label>
-								<button v-else type="button" class="map-popup-row-link" @click="openGroupPoint(point)">
+								<button v-else type="button" class="map-popup-row-link" @click="openGroupPoint(point, ids)">
 									{{ point.name }}<span v-if="count > 1" class="map-popup-count"> ({{ count }} шт.)</span>
 									<span v-if="!groupPlace && pointPlace(point)" class="map-popup-place">{{ pointPlace(point) }}</span>
 								</button>
-								<button v-if="point.layerId" type="button" class="map-popup-info" :aria-label="`Подробнее: ${point.name}, № ${i + 1}`" title="Подробнее" @click="openGroupPoint(point)">
+								<button v-if="point.layerId" type="button" class="map-popup-info" :aria-label="`Подробнее: ${point.name}, № ${i + 1}`" title="Подробнее" @click="openGroupPoint(point, ids)">
 									<Icon :icon="faCircleInfo" />
 								</button>
 							</li>
@@ -1426,7 +1449,7 @@ useHead(headInput);
 					<div class="map-card-title">
 						<span class="map-card-dot" :style="{ background: POINT_COLORS[selectedPoint.colorIndex] }"></span>
 						<div>
-							<div class="map-card-name">{{ selectedPoint.name }}</div>
+							<div class="map-card-name">{{ selectedPoint.name }}<span v-if="!selectedPoint.inside && cardCopies > 1" class="map-popup-count"> ({{ cardCopies }} шт.)</span></div>
 							<div v-if="selectedPoint.nameEn && selectedPoint.nameEn !== selectedPoint.name" class="map-card-name-en">{{ selectedPoint.nameEn }}</div>
 						</div>
 					</div>
@@ -1435,7 +1458,7 @@ useHead(headInput);
 						<span v-if="selectedPoint.category" class="map-chip">{{ ITEM_CATEGORY_NAMES[selectedPoint.category] ?? selectedPoint.category }}</span>
 						<span v-if="selectedPoint.group" class="map-chip">{{ selectedPoint.group }}</span>
 						<span v-if="selectedPoint.regionFormId" class="map-chip">{{ regionNames.get(selectedPoint.regionFormId) }}</span>
-						<span v-if="selectedPoint.inside && selectedPoint.count > 1" class="map-chip">Внутри: {{ selectedPoint.count }}</span>
+						<span v-if="selectedPoint.inside && cardCopies > 1" class="map-chip">Внутри: {{ cardCopies }}</span>
 						<span v-if="selectedPoint.isPts" class="map-chip map-chip-pts">Новое на PTS</span>
 					</div>
 
