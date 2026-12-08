@@ -680,7 +680,9 @@ const openGroup = (ids: string[], at: { mapX: number; mapY: number }) => {
 	// One item in one place would be a list of one row: its card instead
 	const first = ps[0];
 	if (first && ps.every(p => isSameItem(first, p))) {
-		openGroupPoint(first, ids);
+		// A found item opens its card at once, like a click on a single point: the focus stays where it was
+		selectMarker(first.id);
+		groupCardIds.value = ids;
 		return;
 	}
 	selectMarker(null);
