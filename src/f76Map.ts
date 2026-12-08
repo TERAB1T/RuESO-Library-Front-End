@@ -21,7 +21,7 @@ export interface F76MapPoint {
 	// Object layers only: the player can mark the point collected
 	layerId: string | null;
 	collected: boolean;
-	// Creatures: the chance this species appears at the spawn point, 0–1
+	// Creatures: the chance this species appears at the spawn point; items that appear only by chance: theirs. 0–1
 	chance?: number;
 	// Found items: what their card shows besides
 	nameEn?: string;

@@ -892,7 +892,7 @@ export interface F76MapMarkerArea {
 export interface F76MapItemPoints {
 	items: F76MapFoundItem[];
 	places: { formId: string; nameEn: string; nameRu: string }[];
-	// [mapX, mapY, item, place, count, inside, isPts, chance (creatures only)]
+	// [mapX, mapY, item, place, count, inside, isPts, chance (creatures; items that appear only by chance)]
 	points: [number, number, number, number, number, number, number, number?][];
 }
 

@@ -6,7 +6,7 @@ import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faCircleInfo, fa
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapMarkerArea, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime, pluralizeRu } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { COLLECTABLE_NAMES, ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, SPAWN_CHANCE_DEFAULT, fishMonth, fishName, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { COLLECTABLE_NAMES, ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, SPAWN_CHANCE_DEFAULT, fishMonth, fishName, formatChance, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -494,9 +494,16 @@ const fishNameById = (i: number, id: string) => {
 // Points are refiltered on release (change), not on every step of a drag: each refilter rebuilds every find's points
 const spawnChanceMin = ref(SPAWN_CHANCE_DEFAULT);
 const spawnChanceShown = ref(SPAWN_CHANCE_DEFAULT);
-// Rounded like the tooltip shows it: a 44.9% point stays at "from 45%"
-const isPointShown = (p: F76MapItemPoints['points'][number]) => p[7] == null || Math.round(p[7] * 100) >= spawnChanceMin.value;
-const hasCreatureFind = computed(() => activeFinds.value.some((_, i) => findPointsData(i)?.points.some(p => p.length > 7)));
+// Rounded like the tooltip shows it: a 44.9% point stays at "from 45%". Plants that grow by chance have one too,
+// but the filter is for creatures only
+const isCreaturePoint = (data: F76MapItemPoints, p: F76MapItemPoints['points'][number]) =>
+	p[7] != null && data.items[p[2]]?.category === 'creature';
+const isPointShown = (data: F76MapItemPoints, p: F76MapItemPoints['points'][number]) =>
+	!isCreaturePoint(data, p) || Math.round(p[7]! * 100) >= spawnChanceMin.value;
+const hasCreatureFind = computed(() => activeFinds.value.some((_, i) => {
+	const data = findPointsData(i);
+	return data?.points.some(p => isCreaturePoint(data, p));
+}));
 // What the panel shows for a find: its name and how many points it has on the map (a fish has water, not points)
 const finds = computed(() => activeFinds.value.map((key, i) => {
 	const data: F76MapItemPoints | null = findPointsData(i);
@@ -510,7 +517,7 @@ const finds = computed(() => activeFinds.value.map((key, i) => {
 			: key.startsWith('g-')
 				? groupName(id)
 				: data?.items[0]?.nameRu ?? catalog.value?.items.find(item => item.id === id)?.nameRu ?? ores.value.find(o => o.id === id)?.nameRu ?? '…';
-	const count = data ? data.points.filter(isPointShown).reduce((sum, p) => sum + p[4], 0) : null;
+	const count = data ? data.points.filter(p => isPointShown(data, p)).reduce((sum, p) => sum + p[4], 0) : null;
 	const color = isFish ? FISH_COLORS[fishPosition(i) % FISH_COLORS.length]! : POINT_COLORS[itemColorIndex(i)]!;
 	return { key, name, isComponent, isFish, count, color };
 }));
@@ -576,7 +583,7 @@ const findPoints = computed((): F76MapPoint[] => activeFinds.value.flatMap((key,
 	if (!data) return [];
 	const group = key.startsWith('c-') ? componentName(key.slice(2)) : key.startsWith('g-') ? groupName(key.slice(2)) : null;
 	const colorIndex = itemColorIndex(i);
-	return data.points.flatMap(([mapX, mapY, item, place, count, inside, isPts, chance], j): F76MapPoint[] => !isPointShown(data.points[j]!) ? [] : [{
+	return data.points.flatMap(([mapX, mapY, item, place, count, inside, isPts, chance], j): F76MapPoint[] => !isPointShown(data, data.points[j]!) ? [] : [{
 		id: `${key}-${j}`,
 		name: data.items[item]?.nameRu ?? '',
 		nameEn: data.items[item]?.nameEn,
@@ -634,6 +641,17 @@ const groupCardIds = ref<string[] | null>(null);
 const cardCopies = computed(() => {
 	const ids = new Set(groupCardIds.value);
 	return ids.size ? groupCopies(points.value.filter(p => ids.has(p.id))) : selectedPoint.value?.count ?? 1;
+});
+// The copies behind one card may differ in chance (a plant next to one that always grows): a range then
+const cardChance = computed(() => {
+	const ids = new Set(groupCardIds.value);
+	const chances = (ids.size ? points.value.filter(p => ids.has(p.id)) : selectedPoint.value ? [selectedPoint.value] : [])
+		.map(p => p.chance ?? 1);
+	if (!chances.length) return null;
+	const min = formatChance(Math.min(...chances));
+	const max = formatChance(Math.max(...chances));
+	if (min === formatChance(1)) return null;
+	return min === max ? min : `${min}–${max}`;
 });
 
 // Points under one numbered circle that no zoom separates, listed in the popup at the circle
@@ -1470,6 +1488,10 @@ useHead(headInput);
 						<template v-if="selectedPoint.placeNameRu">
 							<dt>{{ selectedPoint.inside ? 'Помещение' : 'Локация' }}</dt>
 							<dd>{{ selectedPoint.placeNameRu }}</dd>
+						</template>
+						<template v-if="cardChance">
+							<dt>{{ cardCopies > 1 ? 'Шанс у каждой' : 'Шанс появления' }}</dt>
+							<dd>{{ cardChance }}</dd>
 						</template>
 						<template v-if="selectedPoint.id === COORDINATE_POINT_ID && coordinatePoint">
 							<dt>Координаты</dt>
