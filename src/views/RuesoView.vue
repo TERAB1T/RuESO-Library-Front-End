@@ -7,7 +7,7 @@ import F76ItemGallery from '@/components/F76ItemGallery.vue';
 import type { ItemGallerySlide } from '@/types';
 import {
 	ruesoScreenshots, ruesoFaq, ruesoChangelog,
-	RUESO_ESOUI_URL, RUESO_LIBADDONMENU_URL, RUESO_DISCORD_URL,
+	RUESO_ESOUI_URL, RUESO_LIBADDONMENU_URL, RUESO_LIBASYNC_URL, RUESO_DISCORD_URL,
 } from '@/ruesoData';
 import type { RuesoRelease } from '@/ruesoData';
 import { formatIsoDateGenitive as formatDate, ONEST_PRELOAD } from '@/utils';
@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
 						<span class="fo-bar"></span>
 						<h2 class="fo-h3">Без Minion</h2>
 					</div>
-					<p class="prose">Скачайте архивы <a :href="RUESO_ESOUI_URL" target="_blank" rel="noopener">RuESO</a> и <a :href="RUESO_LIBADDONMENU_URL" target="_blank" rel="noopener">LibAddonMenu</a> и скопируйте папки из обоих в каталог аддонов:</p>
+					<p class="prose">Скачайте архивы <a :href="RUESO_ESOUI_URL" target="_blank" rel="noopener">RuESO</a>, <a :href="RUESO_LIBADDONMENU_URL" target="_blank" rel="noopener">LibAddonMenu</a> и <a :href="RUESO_LIBASYNC_URL" target="_blank" rel="noopener">LibAsync</a> и скопируйте папки из всех трех в каталог аддонов:</p>
 					<div class="paths">
 						<div v-for="{ system, path } in installPaths" :key="system" class="path">
 							<label :for="`path-${system}`">{{ system }}</label>
@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
 					<dt>Платформы</dt>
 					<dd>ПК: Windows и macOS</dd>
 					<dt>Требуется</dt>
-					<dd><a :href="RUESO_LIBADDONMENU_URL" target="_blank" rel="noopener">LibAddonMenu</a></dd>
+					<dd><a :href="RUESO_LIBADDONMENU_URL" target="_blank" rel="noopener">LibAddonMenu</a>, <a :href="RUESO_LIBASYNC_URL" target="_blank" rel="noopener">LibAsync</a></dd>
 				</dl>
 				<h2>Ссылки</h2>
 				<ul class="links">

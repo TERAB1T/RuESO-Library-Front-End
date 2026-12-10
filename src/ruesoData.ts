@@ -20,6 +20,7 @@ export interface RuesoRelease {
 
 export const RUESO_ESOUI_URL = 'https://www.esoui.com/downloads/info1347-RuESO.html';
 export const RUESO_LIBADDONMENU_URL = 'https://www.esoui.com/downloads/info7-LibAddonMenu.html';
+export const RUESO_LIBASYNC_URL = 'https://www.esoui.com/downloads/info2125-LibAsync.html';
 export const RUESO_DISCORD_URL = 'https://discord.gg/tsugy7s7ah';
 
 /** The gallery on the description tab, in display order: by feature, as in the description; keyboard UI, then gamepad. */
@@ -34,6 +35,9 @@ export const ruesoScreenshots: RuesoScreenshot[] = [
 	{ file: 'champion2', alt: 'Название способности системы героя на русском и английском, интерфейс для геймпада' },
 	{ file: 'items1', alt: 'Всплывающие окна предметов с названиями на русском и английском' },
 	{ file: 'items2', alt: 'Описание предмета с названиями на русском и английском, интерфейс для геймпада' },
+	{ file: 'items3', alt: 'Названия предметов на русском и английском в инвентаре' },
+	{ file: 'items4', alt: 'Названия предметов обстановки на русском и английском в инвентаре, интерфейс для геймпада' },
+	{ file: 'items5', alt: 'Поиск предметов по английскому названию в инвентаре' },
 	{ file: 'sets1', alt: 'Стол ювелира с названием набора на русском и английском' },
 	{ file: 'sets2', alt: 'Кузница с названием набора на русском и английском' },
 	{ file: 'sets3', alt: 'Названия наборов на русском и английском в меню коллекций' },
@@ -92,6 +96,21 @@ export const ruesoFaq: RuesoFaqItem[] = [
 
 /** Newest first; the first entry is the current version shown at the top of the page. */
 export const ruesoChangelog: RuesoRelease[] = [
+	{
+		version: '50.0',
+		date: '2026-12-11',
+		changes: [
+			'Код модификации полностью переписан: исправлены ошибки, улучшена производительность и снижено потребление памяти.',
+			'Добавлена поддержка оригинальных названий предметов в списках: в инвентаре, ремесленной сумке, банке, на ремесленных станциях, у торговцев, в быстром доступе и в экипировке спутника. Включаются параметром «Предметы (меню)» в разделе «Оригинальные названия (предметы)».',
+			'Если в списке предметов английское название стоит первым, сортировка по названию тоже идет по английскому алфавиту.',
+			'Добавлен поиск по английским названиям предметов в инвентаре, банке, у торговцев и в других окнах с функцией поиска. Включается параметром «Двуязычный поиск» в разделе «Оригинальные названия (предметы)».',
+			'Игра больше не зависает во время обновления базы названий: оно идет в фоне с индикатором прогресса, а прерванное обновление продолжается с того же места. После обновления возвращается язык, на котором вы играли.',
+			'База названий теперь устаревает только с выходом обновления игры, а не с каждой новой версией RuESO. После установки этой версии базу нужно обновить один раз.',
+			'Для работы модификации теперь требуется библиотека <a href="https://www.esoui.com/downloads/info2125-LibAsync.html" target="_blank" rel="noopener">LibAsync</a>.',
+			'Улучшена совместимость с модификациями <a href="https://www.esoui.com/downloads/info695-AwesomeGuildStore.html" target="_blank" rel="noopener">AwesomeGuildStore</a> и <a href="https://www.esoui.com/downloads/info1480-ItemBrowser.html" target="_blank" rel="noopener">ItemBrowser</a>.',
+			'Обновлены базы названий локаций и имен персонажей.',
+		],
+	},
 	{
 		version: '48.0',
 		date: '2026-09-29',
