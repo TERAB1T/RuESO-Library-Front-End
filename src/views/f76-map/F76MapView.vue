@@ -1063,7 +1063,7 @@ useHead(headInput);
 									<span class="map-mark" :class="{ off: !findColor(`g-${g.id}`) }" :style="{ background: findColor(`g-${g.id}`) ?? undefined }"></span>
 									<span class="map-list-name">
 										{{ g.nameRu }}
-										<span class="map-list-sub">Группа для испытания, {{ g.count }} шт. на карте</span>
+										<span class="map-list-sub">Группа для испытания, {{ g.creatures ? `${g.count} ${pluralizeRu(g.count, ['точка', 'точки', 'точек'])} появления` : `${g.count} шт. на карте` }}</span>
 									</span>
 								</button>
 							</li>
