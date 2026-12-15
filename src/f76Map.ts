@@ -41,19 +41,19 @@ export interface F76MapZone {
 	label?: string;
 }
 
-// Point colors. No blues or cyans: location icons are blue. The first six belong to the layers,
+// Point colors. No blues or cyans: location icons are blue. The first nine belong to the layers,
 // the rest go to found items and resources in turn.
 // Found fish in turn: nuclear green first
 export const FISH_COLORS = ['#39ff14', '#ff3df5', '#ffe600', '#ff7a00', '#ffffff'];
 // Acid colors: white, brown, grey and dark red got lost among the map's icons and terrain
 const FIND_COLORS = ['#ccff00', '#ff2bd6', '#00f0ff', '#7c4dff', '#39ff14', '#ffffff'];
 export const POINT_COLORS = [
-	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2', '#3fe0b0',
+	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2', '#3fe0b0', '#ffe9b8', '#00c853',
 	...FIND_COLORS,
 	// Entrances of the interiors where a found fish bites
 	...FISH_COLORS,
 ];
-export const LAYER_COLOR_COUNT = 7;
+export const LAYER_COLOR_COUNT = 9;
 export const FIND_COLOR_COUNT = FIND_COLORS.length;
 
 // A layer keeps its color however the layer list is sorted or grows
@@ -65,6 +65,8 @@ const LAYER_COLOR_INDEX: Record<string, number> = {
 	'animal-taming': 4,
 	'vendors': 5,
 	'abraxodyne-intel': 6,
+	'treasure-maps': 7,
+	'lucky-strike-dig-sites': 8,
 };
 
 // Names of the collectable objects: one copy in its popup and card, several (the layer list, an interior with
@@ -75,6 +77,8 @@ export const COLLECTABLE_NAMES: Record<string, { one: string; many: string }> = 
 	'pint-sized-slasher-masks': { one: 'Маска Крохотного Убивца', many: 'Маски Крохотного Убивца' },
 	'abraxodyne-intel': { one: 'Кейс «Абраксодин»', many: 'Кейсы «Абраксодин»' },
 	'brains-in-jars': { one: 'Мозг в банке', many: 'Мозги в банках' },
+	'treasure-maps': { one: 'Сокровище по карте', many: 'Сокровища по картам' },
+	'lucky-strike-dig-sites': { one: 'Насыпь «С места в карьер»', many: 'Насыпи «С места в карьер»' },
 };
 
 // Layers without a fixed color take the layer colors in list order

@@ -217,7 +217,7 @@ const layers = computed(() => (mapData.value?.layers ?? [])
 	.map(l => COLLECTABLE_NAMES[l.id] ? { ...l, nameRu: COLLECTABLE_NAMES[l.id]!.many } : l));
 const zoneLayers = computed(() => layers.value.filter(l => l.kind === 'zones'));
 // The API sorts layers by name; object layers go in this order, unlisted ones after them by name
-const POINT_LAYER_ORDER = ['magazines', 'bobbleheads', 'abraxodyne-intel', 'pint-sized-slasher-masks', 'brains-in-jars'];
+const POINT_LAYER_ORDER = ['magazines', 'bobbleheads', 'treasure-maps', 'lucky-strike-dig-sites', 'abraxodyne-intel', 'pint-sized-slasher-masks', 'brains-in-jars'];
 const pointLayerRank = (id: string) => {
 	const i = POINT_LAYER_ORDER.indexOf(id);
 	return i < 0 ? POINT_LAYER_ORDER.length : i;
