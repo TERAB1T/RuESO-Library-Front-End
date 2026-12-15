@@ -6,7 +6,7 @@ import { faCheck, faChevronDown, faChevronLeft, faChevronRight, faCircleInfo, fa
 import { useFetchMapData, useFetchMapItemCatalog, useFetchMapItemPoints, useFetchMapLayers, useFetchMapMarkerArea, useFetchMapUpdated } from '@/composables/useApi';
 import { formatDateTime, pluralizeRu } from '@/utils';
 import F76MapCanvas from '@/components/F76MapCanvas.vue';
-import { COLLECTABLE_NAMES, ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, SPAWN_CHANCE_DEFAULT, fishMonth, fishName, formatChance, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor } from '@/f76Map';
+import { COLLECTABLE_NAMES, ITEM_CATEGORY_NAMES, NUKE_FLUX, POINT_COLORS, REPEATABLE_LAYERS, ZONE_ALLOWED, ZONE_ALLOWED_LEGEND, ZONE_BLOCKED, ZONE_COLORS, ZONE_LOCATION, ZONE_NEAR_BLOCKED, ZONE_NUKE_PROTECTED, ZONE_WATER, FIND_COLOR_COUNT, FISH_COLORS, SPAWN_CHANCE_DEFAULT, fishMonth, fishName, formatChance, fishPointColor, fishZoneColor, itemColorIndex, layerColorIndex, regionZoneColor, treasureLabel } from '@/f76Map';
 
 import type { FunctionalComponent } from 'vue';
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons';
@@ -21,6 +21,8 @@ const MAP_STYLES: F76MapStyle[] = ['paper', 'military'];
 const MAP_STYLE_TITLES: Record<F76MapStyle, string> = { paper: 'Обычная карта', military: 'Топографическая карта' };
 // Search results shown before "show all"
 const ITEM_RESULTS_SHORT = 8;
+const TREASURE_RESULTS_SHORT = 5;
+const TREASURE_LAYER = 'treasure-maps';
 const ITEM_RESULTS_MAX = 100;
 // The map texture's size, in the pixels points are given in
 const MAP_SIZE = 4096;
@@ -58,6 +60,7 @@ const showIcons = ref(true);
 const showLabels = ref(true);
 const search = ref('');
 const showAllItemResults = ref(false);
+const showAllTreasureResults = ref(false);
 // Icons as plain inline SVG sized in em: the FontAwesome component's styles are injected from JS, so in the SSR
 // markup (slow connection, page refresh) its icons rendered at full size until the script ran
 const Icon: FunctionalComponent<{ icon: IconDefinition }> = ({ icon }) => {
@@ -238,7 +241,8 @@ const collectedCount = (layerId: string) => Object.values(collected.value[layerI
 const loadCollected = () => {
 	try {
 		const saved: unknown = JSON.parse(localStorage.getItem(COLLECTED_KEY) ?? '{}');
-		if (saved && typeof saved === 'object' && !Array.isArray(saved)) collected.value = saved as typeof collected.value;
+		if (saved && typeof saved === 'object' && !Array.isArray(saved)) 
+			collected.value = Object.fromEntries(Object.entries(saved).filter(([id]) => !REPEATABLE_LAYERS.has(id)));
 	} catch {
 		// A broken value is dropped with the next mark
 	}
@@ -334,6 +338,7 @@ const layerPoints = computed((): F76MapPoint[] => activeLayers.value.flatMap((id
 		.filter(o => !regionId.value || o.regionFormId === regionId.value)
 		.map(o => ({
 			id: o.formId,
+			nameEn: o.nameEn ?? undefined,
 			name: o.nameRu ?? (o.count > 1 ? COLLECTABLE_NAMES[id]?.many : COLLECTABLE_NAMES[id]?.one) ?? layerName,
 			group: o.nameRu ? layerName : null,
 			placeNameRu: o.placeNameRu,
@@ -345,8 +350,9 @@ const layerPoints = computed((): F76MapPoint[] => activeLayers.value.flatMap((id
 			isPts: o.isPts,
 			formId: o.formId,
 			colorIndex,
-			layerId: id,
+			layerId: REPEATABLE_LAYERS.has(id) ? null : id,
 			collected: isCollected(id, o.formId),
+			label: id === TREASURE_LAYER && o.nameRu ? treasureLabel(o.nameRu) : undefined,
 		}));
 }));
 
@@ -412,7 +418,7 @@ const visibleItemResults = computed(() => showAllItemResults.value ? itemResults
 const componentResults = computed(() => query.value
 	? components.value.filter(c => normalize(c.nameRu).startsWith(query.value) || normalize(c.nameEn).startsWith(query.value))
 	: []);
-watch(query, () => { showAllItemResults.value = false; });
+watch(query, () => { showAllItemResults.value = false; showAllTreasureResults.value = false; });
 
 // Challenge groups: endings change ("довоенная пища" — "Съесть довоенную пищу", "bone" — "bones"), so a typed word matches
 // a word that is its stem plus an ending ("кости" — "костей", not "костюм"). In a group name the last typed word may also
@@ -457,6 +463,36 @@ const groupResults = computed((): F76MapItemGroup[] => {
 		.map(r => r.group);
 });
 const groupName = (id: string) => catalog.value?.groups.find(g => g.id === id)?.nameRu ?? '…';
+
+// Object layers by name: the row turns the layer on
+const layerResults = computed(() => {
+	const typed = words(query.value);
+	if (query.value.length < 3 || !typed.length) return [];
+	return pointLayers.value.filter(l => [l.nameRu, l.nameEn].some(name => wordsRank(typed, words(name), true) >= 0));
+});
+
+// Treasure maps by the name in the player's inventory or the map label; the layer's points load with the first search
+const treasureQueries = useFetchMapLayers(computed(() =>
+	query.value.length >= 3 && layers.value.some(l => l.id === TREASURE_LAYER) ? [TREASURE_LAYER] : []));
+const treasureIndex = computed(() => {
+	const contents = treasureQueries.value[0]?.data;
+	if (contents?.kind !== 'points') return [];
+	return contents.objects.flatMap(o => {
+		if (!o.nameRu || !o.nameEn) return [];
+		const label = treasureLabel(o.nameRu);
+		return [{ object: o, label, number: Number(label.match(/\d+$/)?.[0]), names: [words(o.nameRu), words(label), words(o.nameEn)] }];
+	}).sort((a, b) => a.label.localeCompare(b.label, 'ru', { numeric: true }));
+});
+const treasureResults = computed(() => {
+	const typed = words(query.value);
+	// The game writes some numbers with a leading zero and some without: compared as numbers, and whole (1 is not 10)
+	const numbers = typed.filter(w => /^\d+$/.test(w)).map(Number);
+	const text = typed.filter(w => !/^\d+$/.test(w));
+	if (query.value.length < 3 || !text.length) return [];
+	return treasureIndex.value.filter(t => numbers.every(n => n === t.number)
+		&& t.names.some(name => wordsRank(text, name, true) >= 0));
+});
+const visibleTreasureResults = computed(() => showAllTreasureResults.value ? treasureResults.value : treasureResults.value.slice(0, TREASURE_RESULTS_SHORT));
 
 const fishResults = computed(() => query.value && catalog.value
 	? catalog.value.fish.filter(f => normalize(f.nameRu).includes(query.value) || normalize(f.nameEn).includes(query.value))
@@ -824,6 +860,16 @@ const toggleFind = (key: string) => {
 	updateQuery();
 };
 
+const pickTreasure = async (object: { formId: string; regionFormId: string | null }) => {
+	// Not filtered by region in the results: a map's name may point to another region than the one it leads to
+	if (regionId.value && regionId.value !== object.regionFormId) setRegion(null);
+	if (!activeLayers.value.includes(TREASURE_LAYER)) toggleLayer(TREASURE_LAYER);
+	hideResults(!isMobile.value);
+	// The layer's point exists only after its query is picked up
+	await nextTick();
+	selectMarker(object.formId, true);
+};
+
 const resetLayers = () => {
 	activeLayers.value = [];
 	layersOnForGroups.clear();
@@ -860,25 +906,35 @@ const toggleLabels = () => {
 	updateQuery();
 };
 
-// Enter takes the typed coordinates, else the first result: a resource, a fish, an item, then a location
+// Enter takes the typed coordinates, else the first of: a resource, an item typed by its exact name, the only treasure map
+// found, a layer whose name starts with the query, a group, a fish, an item, any other layer, a location
 const onSearchEnter = () => {
-	hideResults(false);
 	if (typedCoordinates.value?.onMap) {
+		hideResults(false);
 		showCoordinates(typedCoordinates.value);
 		return;
 	}
 	const component = componentResults.value[0];
+	// An item typed by its exact name ("кукуруза") is meant itself, not a group it is in
+	const exactItem = itemResults.value.find(i => normalize(i.nameRu) === query.value || normalize(i.nameEn) === query.value);
+	const treasures = treasureResults.value;
+	const namedLayer = layerResults.value.find(l => [l.nameRu, l.nameEn].some(name => normalize(name).startsWith(query.value)));
 	const group = groupResults.value[0];
 	const fish = fishResults.value[0];
 	const item = itemResults.value[0];
-	// An item typed by its exact name ("кукуруза") is meant itself, not a group it is in
-	const exactItem = itemResults.value.find(i => normalize(i.nameRu) === query.value || normalize(i.nameEn) === query.value);
+	const layer = layerResults.value[0];
 	const first = listMarkers.value[0];
+	// Several treasure maps on top of the list: which one, only the visitor knows, and the list stays open for that
+	if (!component && !exactItem && !namedLayer && treasures.length > 1) return;
+	hideResults(false);
 	if (component) toggleFind(`c-${component.formId}`);
 	else if (exactItem) toggleFind(`i-${exactItem.id}`);
+	else if (treasures[0] && !namedLayer) pickTreasure(treasures[0].object);
+	else if (namedLayer) toggleLayer(namedLayer.id);
 	else if (group) toggleFind(`g-${group.id}`);
 	else if (fish) toggleFind(`f-${fish.formId}`);
 	else if (item) toggleFind(`i-${item.id}`);
+	else if (layer) toggleLayer(layer.id);
 	else if (first) selectMarker(first.formId, true);
 };
 
@@ -1035,6 +1091,38 @@ useHead(headInput);
 										<span class="map-list-sub">{{ coordinates(typedCoordinates) }}</span>
 									</span>
 								</button>
+							</li>
+						</ul>
+					</section>
+
+					<section v-if="layerResults.length || treasureResults.length" class="map-group">
+						<h2 class="map-group-title">
+							Объекты
+							<span class="map-group-count">{{ layerResults.length + treasureResults.length }}</span>
+						</h2>
+						<ul class="map-list">
+							<li v-for="l in layerResults" :key="l.id">
+								<button type="button" class="map-list-item" :aria-pressed="activeLayers.includes(l.id)" @click="toggleLayer(l.id)">
+									<span class="map-mark" :class="{ off: !activeLayers.includes(l.id) }" :style="{ background: activeLayers.includes(l.id) ? layerColor(l.id) : undefined }"></span>
+									<span class="map-list-name">
+										{{ l.nameRu }}
+										<span class="map-list-sub">Слой, {{ l.count }} шт. на карте</span>
+									</span>
+									<span v-if="l.isPts" class="map-pts">PTS</span>
+								</button>
+							</li>
+							<li v-for="t in visibleTreasureResults" :key="t.object.formId">
+								<button type="button" class="map-list-item" :class="{ active: t.object.formId === selectedId }" @click="pickTreasure(t.object)">
+									<span class="map-mark" :style="{ background: layerColor(TREASURE_LAYER) }"></span>
+									<span class="map-list-name">
+										{{ t.object.nameRu }}
+										<span class="map-list-sub">{{ t.object.nameEn }}</span>
+									</span>
+									<span v-if="t.object.isPts" class="map-pts">PTS</span>
+								</button>
+							</li>
+							<li v-if="treasureResults.length > visibleTreasureResults.length">
+								<button type="button" class="map-list-more" @click="showAllTreasureResults = true">Показать еще {{ treasureResults.length - visibleTreasureResults.length }}</button>
 							</li>
 						</ul>
 					</section>
@@ -1234,7 +1322,7 @@ useHead(headInput);
 								<span class="map-toggle-name">Аксолотль месяца</span>
 							</button>
 						</div>
-						<p v-if="isObjectsOpen" class="map-hint">Нажмите на точку на карте, чтобы отметить ее собранной.</p>
+						<p v-if="isObjectsOpen" class="map-hint">Нажмите на точку на карте, чтобы отметить ее собранной. Сокровища и насыпи не отмечаются.</p>
 						<div v-if="isObjectsOpen && hasCollected" ref="resetCollectedBox" class="map-reset-collected">
 							<button ref="resetCollectedLink" type="button" class="map-reset" aria-haspopup="dialog" :aria-expanded="isResetCollectedAsked" @click="toggleResetCollected">Сбросить собранное</button>
 							<div v-if="isResetCollectedAsked" ref="resetCollectedConfirm" class="map-confirm" role="dialog" aria-label="Сбросить собранное">

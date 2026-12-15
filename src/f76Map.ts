@@ -18,7 +18,7 @@ export interface F76MapPoint {
 	isPts: boolean;
 	formId: string | null;
 	colorIndex: number;
-	// Object layers only: the player can mark the point collected
+	// Only in layers whose points the player can mark collected (see REPEATABLE_LAYERS)
 	layerId: string | null;
 	collected: boolean;
 	// Creatures: the chance this species appears at the spawn point; items that appear only by chance: theirs. 0–1
@@ -29,6 +29,8 @@ export interface F76MapPoint {
 	itemFormIds?: string[];
 	// Never merged with others into a numbered circle (the typed coordinates: it may share a found item's color)
 	alone?: boolean;
+	// Drawn under the point at any zoom (a numbered circle has none): the player looks for this very point
+	label?: string;
 }
 
 // An area drawn over the map; color indexes ZONE_COLORS
@@ -48,7 +50,7 @@ export const FISH_COLORS = ['#39ff14', '#ff3df5', '#ffe600', '#ff7a00', '#ffffff
 // Acid colors: white, brown, grey and dark red got lost among the map's icons and terrain
 const FIND_COLORS = ['#ccff00', '#ff2bd6', '#00f0ff', '#7c4dff', '#39ff14', '#ffffff'];
 export const POINT_COLORS = [
-	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2', '#3fe0b0', '#ffe9b8', '#00c853',
+	'#ff4545', '#c38cff', '#9be15d', '#f7d154', '#ff9a3c', '#ff5fa2', '#3fe0b0', '#ff85ec', '#00c853',
 	...FIND_COLORS,
 	// Entrances of the interiors where a found fish bites
 	...FISH_COLORS,
@@ -79,6 +81,25 @@ export const COLLECTABLE_NAMES: Record<string, { one: string; many: string }> = 
 	'brains-in-jars': { one: 'Мозг в банке', many: 'Мозги в банках' },
 	'treasure-maps': { one: 'Сокровище по карте', many: 'Сокровища по картам' },
 	'lucky-strike-dig-sites': { one: 'Насыпь «С места в карьер»', many: 'Насыпи «С места в карьер»' },
+};
+
+// Dug up again and again, with the next copy of the map or run of the quest: nothing to mark collected.
+// Their points work like found items
+export const REPEATABLE_LAYERS = new Set(['treasure-maps', 'lucky-strike-dig-sites']);
+
+// Treasure map names hold the region in the genitive («Карта сокровищ Леса #07»), odd on its own in a label: «Лес #07».
+// Not the point's own region: two of the maps lead into a neighbouring one
+const TREASURE_MAP_REGIONS: Record<string, string> = {
+	'Леса': 'Лес',
+	'Ядовитой долины': 'Ядовитая долина',
+	'Шлаковой бездны': 'Шлаковая бездна',
+	'Дикого рубежа': 'Дикий рубеж',
+	'Топи': 'Топь',
+	'Клюквенного болота': 'Клюквенное болото',
+};
+export const treasureLabel = (mapName: string) => {
+	const [, region, number] = mapName.match(/^Карта сокровищ (.+) (#\d+)$/) ?? [];
+	return region && TREASURE_MAP_REGIONS[region] ? `${TREASURE_MAP_REGIONS[region]} ${number}` : mapName;
 };
 
 // Layers without a fixed color take the layer colors in list order

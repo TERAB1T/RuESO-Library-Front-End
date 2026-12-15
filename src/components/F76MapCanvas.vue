@@ -10,6 +10,7 @@ import type WebGLVectorLayer from 'ol/layer/WebGLVector';
 import type { StyleLike } from 'ol/style/Style';
 import type { F76MapMarker } from '@/types';
 import { POINT_COLORS, ZONE_COLORS, formatChance } from '@/f76Map';
+import { createTileLoader } from '@/mapTiles';
 import type { F76MapPoint, F76MapStyle, F76MapZone } from '@/f76Map';
 
 const props = defineProps<{
@@ -46,6 +47,9 @@ const EXTENT = [0, 0, MAP_SIZE, MAP_SIZE];
 // 512px tiles, levels 0–3: level 0 is the whole map in one tile, level 3 is the texture at full size.
 const TILE_SIZE = 512;
 const TILE_RESOLUTIONS = [8, 4, 2, 1];
+// Decoded tiles OpenLayers keeps, 1 MB each: the browser can't discard them itself, and phones are short of memory.
+// OpenLayers raises it for a screen that shows more
+const TILE_CACHE_SIZE = 32;
 // Past resolution 1 the browser stretches the last level.
 const VIEW_RESOLUTIONS = [16, ...TILE_RESOLUTIONS, 0.5, 0.25];
 const MAP_STYLES: F76MapStyle[] = ['paper', 'military'];
@@ -61,7 +65,7 @@ const POINT_RADIUS_STOPS: [number, number][] = [[0.25, 9], [1, 7], [4, 5], [16, 
 const GROUP_RADIUS_EXTRA = 4;
 
 const ASSETS = '/public/img/f76/map';
-const tileUrl = (style: F76MapStyle, z: number | string, x: number | string, y: number | string) => `${ASSETS}/tiles/${style}/${z}/${x}/${y}.webp`;
+const tileUrl = (style: F76MapStyle, z: number, x: number, y: number) => `${ASSETS}/tiles/${style}/${z}/${x}/${y}.webp`;
 const iconUrl = (icon: string) => `${ASSETS}/icons/${icon}.svg`;
 const PIN_SVG = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
 	'<svg xmlns="http://www.w3.org/2000/svg" width="28" height="38" viewBox="0 0 28 38">'
@@ -99,6 +103,8 @@ let markerLayer: WebGLVectorLayer | null = null;
 let objectLayer: WebGLVectorLayer | null = null;
 // WebGL draws no text: numbered circles (grouped points, interiors with several copies) are a canvas layer
 let numberLayer: VectorLayer | null = null;
+// Names of the points that have one to show (treasure maps)
+let pointLabelLayer: VectorLayer | null = null;
 let zoneLayer: WebGLVectorLayer | null = null;
 let overlayZoneLayer: WebGLVectorLayer | null = null;
 let zoneLabelLayer: VectorLayer | null = null;
@@ -111,24 +117,33 @@ let PointClass: typeof import('ol/geom/Point').default | null = null;
 let PolygonClass: typeof import('ol/geom/Polygon').default | null = null;
 let disposed = false;
 
-// Every tile is fetched once per page: the browser keeps a loaded image URL in memory for the document,
-// so OpenLayers asking for it again (after its own cache drops it, or on a style switch) costs no request.
-const loadedTiles: HTMLImageElement[] = [];
+let tiles: ReturnType<typeof createTileLoader> | null = null;
+// Only while nothing draws the style, or right before it is drawn anew
+const dropDecodedTiles = (style: F76MapStyle) => {
+	tileLayers.get(style)?.clearRenderer();
+	tiles?.release(`${ASSETS}/tiles/${style}/`);
+};
+// OpenLayers never asks again for a tile that failed: once the connection is back, its layer starts over
+const failedStyles = new Set<F76MapStyle>();
+const reloadFailedTiles = () => {
+	for (const style of failedStyles) {
+		dropDecodedTiles(style);
+		tileLayers.get(style)?.changed();
+	}
+	failedStyles.clear();
+};
 const prefetchedStyles = new Set<F76MapStyle>();
 
 const prefetchStyle = (style: F76MapStyle) => {
-	if (prefetchedStyles.has(style)) return;
+	if (!tiles || prefetchedStyles.has(style)) return;
 	prefetchedStyles.add(style);
+	const urls: string[] = [];
 	for (let z = 0; z < TILE_RESOLUTIONS.length; z++) {
 		const count = 1 << z;
 		for (let x = 0; x < count; x++)
-			for (let y = 0; y < count; y++) {
-				const img = new Image();
-				img.decoding = 'async';
-				img.src = tileUrl(style, z, x, y);
-				loadedTiles.push(img);
-			}
+			for (let y = 0; y < count; y++) urls.push(tileUrl(style, z, x, y));
 	}
+	tiles.prefetch(urls);
 };
 
 const loadImage = (src: string) => {
@@ -199,6 +214,9 @@ const setLayerObjects = (objects: F76MapPoint[]) => {
 	source.addFeatures(features);
 	numbers.clear(true);
 	numbers.addFeatures(numberFeatures);
+	const labels = pointLabelLayer?.getSource();
+	labels?.clear(true);
+	labels?.addFeatures(features.filter(f => (f.get('object') as F76MapPoint | undefined)?.label).map(f => f.clone()));
 };
 
 // Any change to a WebGL source rebuilds all its buffers: thousands of C.A.M.P. and water areas took ~200 ms
@@ -425,6 +443,7 @@ const updateSelected = () => {
 		source.addFeature(feature);
 	}
 	labelLayer?.changed();
+	pointLabelLayer?.changed();
 };
 
 onMounted(async () => {
@@ -440,7 +459,7 @@ onMounted(async () => {
 	]);
 	if (disposed || !container.value) return;
 	const {
-		Map, View, TileLayer, XYZ, TileGrid, Projection, VectorLayer: VectorLayerClass, WebGLVectorLayer: WebGLVectorLayerClass,
+		Map, View, TileLayer, ImageTile, TileGrid, Projection, VectorLayer: VectorLayerClass, WebGLVectorLayer: WebGLVectorLayerClass,
 		VectorSource, Feature: FeatureImport, Point, Polygon, Style, Icon, Text, Fill, Stroke, CircleStyle, Overlay,
 		MouseWheelZoom, ViewHint, DEVICE_PIXEL_RATIO,
 	} = ol;
@@ -456,9 +475,11 @@ onMounted(async () => {
 
 	// One layer per style: a switch shows the new one under the old and drops the old once it has rendered.
 	// preload keeps the lower levels drawn, so a tile not decoded yet shows blurry instead of a hole.
+	tiles = createTileLoader();
 	for (const style of MAP_STYLES) {
 		tileLayers.set(style, new TileLayer({
-			source: new XYZ({ url: tileUrl(style, '{z}', '{x}', '{y}'), projection, tileGrid, wrapX: false, transition: 0 }),
+			cacheSize: TILE_CACHE_SIZE,
+			source: new ImageTile({ loader: (z, x, y) => tiles!.load(tileUrl(style, z, x, y)), projection, tileGrid, wrapX: false, transition: 0 }),
 			preload: Infinity,
 			visible: style === props.mapStyle,
 		}));
@@ -509,7 +530,8 @@ onMounted(async () => {
 				// Whole device pixels, and the circle at the canvas' exact middle, where the icon is anchored
 				canvas.width = canvas.height = Math.ceil((radius + stroke) * 2 * ratio);
 				const middle = canvas.width / 2 / ratio;
-				const ctx = canvas.getContext('2d')!;
+				// OpenLayers reads a pixel of every icon back: from a canvas on the GPU that took milliseconds per circle
+				const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 				ctx.scale(ratio, ratio);
 				// Faded like a collected point on the WebGL layer
 				ctx.globalAlpha = collected ? 0.3 : 1;
@@ -601,10 +623,26 @@ onMounted(async () => {
 		return style;
 	};
 
+	const pointLabelStyle: StyleLike = (feature, resolution) => {
+		const object = feature.get('object') as F76MapPoint;
+		return new Style({
+			text: new Text({
+				text: object.label,
+				font: '700 12px system-ui, -apple-system, "Segoe UI", sans-serif',
+				offsetY: interpolateStops(POINT_RADIUS_STOPS, resolution) + 10,
+				fill: new Fill({ color: POINT_COLORS[object.colorIndex] + (object.collected ? '80' : '') }),
+				stroke: new Stroke({ color: `rgba(0, 0, 0, ${object.collected ? 0.45 : 0.9})`, width: 3 }),
+			}),
+			// Of two colliding names the higher one stays
+			zIndex: object.id === props.selectedId ? 2 : object.collected ? 0 : 1,
+		});
+	};
 
 	// Above the labels: the pin must not hide under a neighbour's name
 	selectedLayer = new VectorLayerClass({ source: new VectorSource(), style: selectedStyle, zIndex: 7 });
 	labelLayer = new VectorLayerClass({ source: new VectorSource(), style: labelStyle, declutter: true, maxResolution: LABEL_MAX_RESOLUTION, zIndex: 5 });
+	// Over the location names, so in a crowd it is the location that loses its name
+	pointLabelLayer = new VectorLayerClass({ source: new VectorSource(), style: pointLabelStyle, declutter: true, zIndex: 6 });
 	// Above the markers: an area's number is what the area is about
 	zoneLabelLayer = new VectorLayerClass({
 		source: new VectorSource(),
@@ -623,7 +661,7 @@ onMounted(async () => {
 		target: container.value,
 		// Zoom buttons are the page's own (see zoomBy/resetView)
 		controls: [],
-		layers: [...tileLayers.values(), zoneLayer, overlayZoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, numberLayer, zoneLabelLayer, selectedLayer, labelLayer],
+		layers: [...tileLayers.values(), zoneLayer, overlayZoneLayer, ...(markerLayer ? [markerLayer] : []), objectLayer, numberLayer, zoneLabelLayer, selectedLayer, labelLayer, pointLabelLayer],
 		view: new View({
 			projection,
 			center: [MAP_SIZE / 2, MAP_SIZE / 2],
@@ -636,6 +674,10 @@ onMounted(async () => {
 		}),
 	});
 	map = olMap;
+
+	for (const [style, layer] of tileLayers)
+		layer.getSource()!.on('tileloaderror', () => { failedStyles.add(style); });
+	window.addEventListener('online', reloadFailedTiles);
 
 	const interactions = olMap.getInteractions();
 	// The stock wheel zoom restarts its easing on every notch, which reads as jerks; this one eases toward a
@@ -799,7 +841,9 @@ onBeforeUnmount(() => {
 	for (const layer of map?.getAllLayers() ?? []) layer.dispose();
 	map?.dispose();
 	map = null;
-	loadedTiles.length = 0;
+	window.removeEventListener('online', reloadFailedTiles);
+	tiles?.dispose();
+	tiles = null;
 });
 
 watch(() => props.mapStyle, (style, previous) => {
@@ -813,6 +857,7 @@ watch(() => props.mapStyle, (style, previous) => {
 		// Another switch may have happened meanwhile
 		if (props.mapStyle !== style) return;
 		old.setVisible(false);
+		dropDecodedTiles(previous);
 		next.setZIndex(0);
 	});
 });

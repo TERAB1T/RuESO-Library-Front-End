@@ -4,7 +4,7 @@ export { default as Map } from 'ol/Map';
 export { default as View } from 'ol/View';
 export { default as Overlay } from 'ol/Overlay';
 export { default as TileLayer } from 'ol/layer/Tile';
-export { default as XYZ } from 'ol/source/XYZ';
+export { default as ImageTile } from 'ol/source/ImageTile';
 export { default as TileGrid } from 'ol/tilegrid/TileGrid';
 export { default as Projection } from 'ol/proj/Projection';
 export { default as VectorLayer } from 'ol/layer/Vector';
