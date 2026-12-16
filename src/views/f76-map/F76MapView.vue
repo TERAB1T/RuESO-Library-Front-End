@@ -58,6 +58,7 @@ const capFinds = (keys: string[]) => {
 };
 const showIcons = ref(true);
 const showLabels = ref(true);
+const showRegionLabels = ref(true);
 const search = ref('');
 const showAllItemResults = ref(false);
 const showAllTreasureResults = ref(false);
@@ -218,7 +219,9 @@ const listMarkers = computed(() => {
 
 const layers = computed(() => (mapData.value?.layers ?? [])
 	.map(l => COLLECTABLE_NAMES[l.id] ? { ...l, nameRu: COLLECTABLE_NAMES[l.id]!.many } : l));
-const zoneLayers = computed(() => layers.value.filter(l => l.kind === 'zones'));
+// Without the regions: their button stands apart, next to the region names
+const zoneLayers = computed(() => layers.value.filter(l => l.kind === 'zones' && l.id !== 'regions'));
+const regionsLayer = computed(() => layers.value.find(l => l.id === 'regions'));
 // The API sorts layers by name; object layers go in this order, unlisted ones after them by name
 const POINT_LAYER_ORDER = ['magazines', 'bobbleheads', 'treasure-maps', 'lucky-strike-dig-sites', 'abraxodyne-intel', 'pint-sized-slasher-masks', 'brains-in-jars'];
 const pointLayerRank = (id: string) => {
@@ -906,6 +909,13 @@ const toggleLabels = () => {
 	updateQuery();
 };
 
+const REGION_LABELS_KEY = 'f76-map-region-labels';
+const toggleRegionLabels = () => {
+	showRegionLabels.value = !showRegionLabels.value;
+	if (showRegionLabels.value) localStorage.removeItem(REGION_LABELS_KEY);
+	else localStorage.setItem(REGION_LABELS_KEY, '0');
+};
+
 // Enter takes the typed coordinates, else the first of: a resource, an item typed by its exact name, the only treasure map
 // found, a layer whose name starts with the query, a group, a fish, an item, any other layer, a location
 const onSearchEnter = () => {
@@ -996,6 +1006,7 @@ onMounted(() => {
 	if (icons === '0') showIcons.value = false;
 	labelsFromLink = labels === '0';
 	if (labelsFromLink || localStorage.getItem(LABELS_KEY) === '0') showLabels.value = false;
+	if (localStorage.getItem(REGION_LABELS_KEY) === '0') showRegionLabels.value = false;
 	pendingQuery = { region, layers: layerParam, find };
 	pendingSelect = typeof m === 'string' ? m : null;
 	applyPendingQuery();
@@ -1278,6 +1289,14 @@ useHead(headInput);
 								<Icon :icon="faFont" class="map-toggle-icon" />
 								<span class="map-toggle-name">Названия локаций</span>
 							</button>
+							<button v-if="regionsLayer" type="button" class="map-toggle" :aria-pressed="activeLayers.includes('regions')" @click="toggleLayer('regions')">
+								<span class="map-mark zone" :style="{ background: layerColor('regions') }"></span>
+								<span class="map-toggle-name">Границы регионов<span v-if="regionsLayer.isPts" class="map-pts">PTS</span></span>
+							</button>
+							<button type="button" class="map-toggle" :aria-pressed="showRegionLabels" @click="toggleRegionLabels">
+								<Icon :icon="faFont" class="map-toggle-icon" />
+								<span class="map-toggle-name">Названия регионов</span>
+							</button>
 							<!-- No count: an area layer's count is the number of its source pieces, which means nothing to a visitor -->
 							<button v-for="l in zoneLayers" :key="l.id" type="button" class="map-toggle" :aria-pressed="activeLayers.includes(l.id)" @click="toggleLayer(l.id)">
 								<span class="map-mark zone" :style="{ background: layerColor(l.id) }"></span>
@@ -1422,6 +1441,7 @@ useHead(headInput);
 				:highlight-id="highlightId"
 				:show-icons="showIcons"
 				:show-labels="showLabels"
+				:show-region-labels="showRegionLabels"
 				:covered-left="coveredLeft"
 				:popup-at="selectedGroup ?? (isPointPopup ? selectedPoint : null)"
 				:group-title="groupTitle"

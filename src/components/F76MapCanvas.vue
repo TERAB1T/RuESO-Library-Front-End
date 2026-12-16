@@ -26,6 +26,7 @@ const props = defineProps<{
 	highlightId: string | null;
 	showIcons: boolean;
 	showLabels: boolean;
+	showRegionLabels: boolean;
 	// Pixels of the map's left edge under the page's panel: the view keeps its center clear of them
 	coveredLeft: number;
 	// Where the popup slot opens, over or under the selected point (drawn without its pin then); null hides it
@@ -53,8 +54,11 @@ const TILE_CACHE_SIZE = 32;
 // Past resolution 1 the browser stretches the last level.
 const VIEW_RESOLUTIONS = [16, ...TILE_RESOLUTIONS, 0.5, 0.25];
 const MAP_STYLES: F76MapStyle[] = ['paper', 'military'];
-// Location names appear from this resolution down, region names above it.
+// Location names appear from this resolution down; region names stay half a zoom level longer
 const LABEL_MAX_RESOLUTION = 2;
+const REGION_MIN_RESOLUTION = 1.4;
+// Over the location names the region names are see-through, or they would hide them
+const REGION_OPACITY_STOPS: [number, number][] = [[LABEL_MAX_RESOLUTION, 0.4], [2.4, 1]];
 // Wheel zoom: one zoom level per this many pixels of scroll (a mouse notch is 100–120), eased with this time constant
 const WHEEL_PIXELS_PER_ZOOM = 300;
 const WHEEL_EASE_MS = 90;
@@ -93,6 +97,7 @@ const showRegions = ref(true);
 // Region names keep their size relative to the map, as in game (full size at resolution 3.5),
 // but never shrink below readable
 const regionScale = ref(1);
+const regionOpacity = ref(1);
 const REGION_FULL_SIZE_RESOLUTION = 3.5;
 const REGION_MIN_SCALE = 0.45;
 
@@ -722,8 +727,9 @@ onMounted(async () => {
 	setRegionLabels(props.regionLabels);
 	const updateRegions = () => {
 		const resolution = olMap.getView().getResolution()!;
-		showRegions.value = resolution >= LABEL_MAX_RESOLUTION;
+		showRegions.value = resolution >= REGION_MIN_RESOLUTION;
 		regionScale.value = Math.min(1, Math.max(REGION_MIN_SCALE, REGION_FULL_SIZE_RESOLUTION / resolution));
+		regionOpacity.value = interpolateStops(REGION_OPACITY_STOPS, resolution);
 	};
 	updateRegions();
 	olMap.getView().on('change:resolution', updateRegions);
@@ -913,7 +919,7 @@ defineExpose({ flyTo, zoomBy, resetView, prefetchStyle });
 </script>
 
 <template>
-	<div class="map-canvas" :class="{ 'hide-regions': !showRegions }" :style="{ '--region-scale': regionScale }">
+	<div class="map-canvas" :class="{ 'hide-regions': !showRegions || !showRegionLabels }" :style="{ '--region-scale': regionScale, '--region-opacity': showLabels ? regionOpacity : 1 }">
 		<div ref="container" class="map-target"></div>
 		<div ref="popup" @pointerenter="tooltip = null"><slot v-if="popupReady" name="popup" :below="popupBelow" /></div>
 		<div v-if="tooltip" class="map-tooltip" :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }">{{ tooltip.text }}</div>
@@ -957,6 +963,7 @@ defineExpose({ flyTo, zoomBy, resetView, prefetchStyle });
 	pointer-events: none;
 	user-select: none;
 	// The point is the top left corner, so scale from there
+	opacity: var(--region-opacity, 1);
 	transform: scale(var(--region-scale, 1));
 	transform-origin: 0 0;
 }
