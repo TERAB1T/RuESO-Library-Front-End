@@ -370,6 +370,16 @@ export const ACQUISITION_TYPE_LABELS: Record<string, string> = {
 	miniseason: 'Мини-сезоны'
 };
 
+// By hand rather than toLocaleString: the server (Bun) and the browser may format with different ICU data, breaking hydration.
+export const formatAtoms = (value: number): string =>
+	String(value).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+
+/** "2026-12-22T17:00:02Z" or "2026-12-22" → "22.12.2026" (the UTC date: offers end at 17:00 UTC). */
+export const formatIsoDate = (input: string): string => {
+	const [yyyy, mm, dd] = input.slice(0, 10).split('-');
+	return `${dd}.${mm}.${yyyy}`;
+}
+
 /**
  * Converts a given date string from "DD.MM.YYYY" format to "YYYY-MM-DD 00:00" format.
  * @param input The date string to convert.

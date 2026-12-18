@@ -581,6 +581,13 @@ table.dataTable pre {
 	}
 }
 
+/* PhotoSwipe paints its placeholder (the thumbnail shown until the full file loads) #222,
+   which shows through transparent item renders. Two classes to beat photoswipe/style.css,
+   which may come later in the bundle. */
+.pswp .pswp__img--placeholder {
+	background: none;
+}
+
 .screenshot-img {
 	transition: transform 0.2s ease;
 	will-change: transform;

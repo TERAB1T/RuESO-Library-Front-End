@@ -201,6 +201,26 @@ export interface CampUnlockedItem {
 	subcategory: Pick<CampSubcategory, 'formId' | 'nameEn' | 'nameRu' | 'slug'> | null;
 }
 
+/** A position of the current Atomic Shop catalog. Dates are ISO (UTC). */
+export interface AtomicShopOffer {
+	regular: number;
+	sale: number | null;
+	saleUntil: string | null;
+	fo1: boolean;
+	lto: boolean;
+	isNew: boolean;
+	newUntil: string | null;
+}
+
+/** The regular price over the item's whole history. Dates are YYYY-MM-DD. */
+export interface AtomicShopPrice {
+	regular: number;
+	reliable: boolean;
+	sourceKind: 'official' | 'news' | 'competitor';
+	firstSeen: string;
+	lastSeen: string;
+}
+
 export interface AtomicShopItem {
 	formId: string;
 	editorId: string;
@@ -225,6 +245,8 @@ export interface AtomicShopItem {
 	orderByFormId: number;
 	campUnlockedItems: CampUnlockedItem[] | null;
 	acquisitionSource?: Pick<AcquisitionSource, 'type' | 'number' | 'nameRu' | 'slug'> | null;
+	offer?: AtomicShopOffer | null;
+	price?: AtomicShopPrice | null;
 }
 
 export interface AtomicShopItemsResponse {
