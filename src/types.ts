@@ -210,6 +210,15 @@ export interface AtomicShopOffer {
 	lto: boolean;
 	isNew: boolean;
 	newUntil: string | null;
+	/** Only sold inside a bundle: `regular` is the catalog's placeholder, the bundle's price is the real one. */
+	bundleOnly: boolean;
+}
+
+/** A bundle the item is part of; `offer` is set while the bundle is in the catalog. */
+export interface AtomicShopItemBundle {
+	nameEn: string;
+	nameRu: string | null;
+	offer: AtomicShopOffer | null;
 }
 
 /** The regular price over the item's whole history. Dates are YYYY-MM-DD. */
@@ -247,6 +256,7 @@ export interface AtomicShopItem {
 	acquisitionSource?: Pick<AcquisitionSource, 'type' | 'number' | 'nameRu' | 'slug'> | null;
 	offer?: AtomicShopOffer | null;
 	price?: AtomicShopPrice | null;
+	bundles?: AtomicShopItemBundle[];
 }
 
 export interface AtomicShopItemsResponse {

@@ -8,7 +8,7 @@ import F76AtomicShopPriceTag from '@/components/F76AtomicShopPriceTag.vue';
 import { useSupportText } from '@/composables/useSupportText';
 import { trackSupportGuideOpen } from '@/analytics';
 
-import type { AtomicShopItem, AtomicShopCategoryWithSubcategories, AtomicShopSubcategory } from '@/types';
+import type { AtomicShopItem, AtomicShopOffer, AtomicShopCategoryWithSubcategories, AtomicShopSubcategory } from '@/types';
 
 const props = defineProps<{
 	item: AtomicShopItem;
@@ -27,26 +27,47 @@ const prefetchAcquisitionSource = (type: string | undefined, number: number | un
 // Editor IDs are long snake_case: break them after underscores, not mid-word.
 const editorIdParts = computed(() => (props.item.editorId ?? '').split('_'));
 
+// A discount already says the item is on sale.
+const offerNote = (offer: AtomicShopOffer) => {
+	if (offer.sale == null) return 'Сейчас в продаже';
+	const percent = Math.round((1 - offer.sale / offer.regular) * 100);
+	return `Скидка ${percent}%${offer.saleUntil ? ` до ${formatIsoDate(offer.saleUntil)}` : ''}`;
+};
+
+interface PriceRow {
+	bundleName?: string;
+	regular: number;
+	sale: number | null;
+	note?: string;
+}
+
 // The current catalog wins over the price history. Unofficial history prices get no note.
-const priceInfo = computed(() => {
-	const { offer, price } = props.item;
+const priceInfo = computed<{ heading?: string; rows: PriceRow[]; notes: string[]; fo1: boolean } | null>(() => {
+	const { offer, price, bundles } = props.item;
+
+	// A bundle-only item's own catalog price is a placeholder: show what the bundles it is sold in cost.
+	if (offer?.bundleOnly) {
+		const onSale = (bundles ?? []).filter(bundle => bundle.offer);
+		if (!onSale.length) return { heading: 'Только в наборе', rows: [], notes: ['Сейчас в продаже'], fo1: offer.fo1 };
+
+		const rows = onSale.map(bundle => ({
+			bundleName: bundle.nameRu || bundle.nameEn,
+			regular: bundle.offer!.regular,
+			sale: bundle.offer!.sale,
+			note: onSale.length > 1 ? offerNote(bundle.offer!) : undefined,
+		}));
+		const notes = onSale.length > 1 ? [] : [offerNote(onSale[0]!.offer!)];
+		// The bundle's name already says the price is for a bundle.
+		return { rows, notes, fo1: offer.fo1 };
+	}
 
 	if (offer) {
-		// A discount already says the item is on sale.
-		let note = 'Сейчас в продаже';
-		if (offer.sale != null) {
-			const percent = Math.round((1 - offer.sale / offer.regular) * 100);
-			note = `Скидка ${percent}%${offer.saleUntil ? ` до ${formatIsoDate(offer.saleUntil)}` : ''}`;
-		}
-		const notes = [note];
-
-
-		return { regular: offer.regular, sale: offer.sale, notes, fo1: offer.fo1 };
+		return { rows: [{ regular: offer.regular, sale: offer.sale }], notes: [offerNote(offer)], fo1: offer.fo1 };
 	}
 
 	if (price) {
 		const notes = price.reliable ? [`Последний раз в продаже: ${formatIsoDate(price.lastSeen)}`] : [];
-		return { regular: price.regular, sale: null, notes, fo1: false };
+		return { rows: [{ regular: price.regular, sale: null }], notes, fo1: false };
 	}
 
 	return null;
@@ -118,8 +139,13 @@ const acquisitionSourceLabel = computed(() => {
 			<div v-if="priceInfo" class="card-element">
 				<div class="card-subtitle">Цена</div>
 				<div class="card-value">
-					<F76AtomicShopPriceTag :regular="priceInfo.regular" :sale="priceInfo.sale" />
-					<span v-if="priceInfo.fo1" class="fallout-first-icon" role="img" aria-label="Fallout 1st" title="Только для подписчиков Fallout 1st"></span>
+					<div v-if="priceInfo.heading" class="price-heading">{{ priceInfo.heading }}</div>
+					<div v-for="(row, index) in priceInfo.rows" :key="index" class="price-row">
+						<div v-if="row.bundleName" class="price-bundle">{{ row.bundleName }}</div>
+						<F76AtomicShopPriceTag :regular="row.regular" :sale="row.sale" />
+						<span v-if="priceInfo.fo1 && !index" class="fallout-first-icon" role="img" aria-label="Fallout 1st" title="Только для подписчиков Fallout 1st"></span>
+						<div v-if="row.note" class="price-note">{{ row.note }}</div>
+					</div>
 					<div v-for="note in priceInfo.notes" :key="note" class="price-note">{{ note }}</div>
 				</div>
 			</div>
@@ -147,6 +173,15 @@ const acquisitionSourceLabel = computed(() => {
 	padding: 0;
 	border: none;
 	margin-top: -4px;
+}
+
+.price-heading {
+	font-size: 13px;
+	margin-bottom: 0.15rem;
+}
+
+.price-row + .price-row {
+	margin-top: 0.5rem;
 }
 
 .price-note {
