@@ -17,8 +17,8 @@ import type { F76MapPoint, F76MapStyle, F76MapZone } from '@/f76Map';
 const TITLE = 'Интерактивная карта Fallout 76';
 const DESCRIPTION = 'Интерактивная карта Аппалачии из Fallout 76: локации с игровыми значками, пупсы, журналы, торговцы, зоны запрета C.A.M.P., поиск хлама и ресурсов. Данные берутся прямо из файлов игры.';
 const SKELETON_ROWS = 14;
-const MAP_STYLES: F76MapStyle[] = ['paper', 'military'];
-const MAP_STYLE_TITLES: Record<F76MapStyle, string> = { paper: 'Обычная карта', military: 'Топографическая карта' };
+const MAP_STYLES: F76MapStyle[] = ['paper', 'military', 'satellite'];
+const MAP_STYLE_TITLES: Record<F76MapStyle, string> = { paper: 'Обычная карта', military: 'Топографическая карта', satellite: 'Спутник' };
 // Search results shown before "show all"
 const ITEM_RESULTS_SHORT = 8;
 const TREASURE_RESULTS_SHORT = 5;
@@ -42,6 +42,9 @@ onServerPrefetch(async () => {
 // State from the URL is applied after mount: the SSR cache ignores these query params, so the server
 // render and hydration always use the defaults.
 const mapStyle = ref<F76MapStyle>('paper');
+// Offered once the canvas has checked it: the files are there and the browser decodes AVIF
+const satelliteAvailable = ref(false);
+const shownStyles = computed(() => MAP_STYLES.filter(s => s !== 'satellite' || satelliteAvailable.value));
 const regionId = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const highlightId = ref<string | null>(null);
@@ -97,7 +100,7 @@ const coveredLeft = computed(() => isMobile.value || isPanelCollapsed.value ? 0 
 
 const canvas = ref<InstanceType<typeof F76MapCanvas>>();
 
-// The map menu opens on hover; a tap (no hover on touch) opens it until a choice or a tap elsewhere
+// The map menu opens on click, like the navbar dropdowns; a choice, a click elsewhere or Esc closes it
 const styleMenu = ref<HTMLElement>();
 const isStyleMenuOpen = ref(false);
 // Search results drop down over the panel instead of replacing it: the tabs and filters stay reachable while a query
@@ -141,19 +144,25 @@ const pickLocation = (formId: string) => {
 	selectMarker(formId, true);
 	hideResults(!isMobile.value);
 };
+// Esc returns the focus to the button: the list it was in goes away
+const closeStyleMenu = () => {
+	if (!isStyleMenuOpen.value) return;
+	isStyleMenuOpen.value = false;
+	styleMenu.value?.querySelector<HTMLElement>('.map-style-button')?.focus();
+};
 const onDocumentPointerDown = (e: PointerEvent) => {
 	if (isStyleMenuOpen.value && !styleMenu.value?.contains(e.target as Node)) isStyleMenuOpen.value = false;
 	if (isResultsOpen.value && !searchBox.value?.contains(e.target as Node)) isResultsOpen.value = false;
 	if (isResetCollectedAsked.value && !resetCollectedBox.value?.contains(e.target as Node)) isResetCollectedAsked.value = false;
 };
 
-// Esc closes the innermost open thing wherever the focus is: after a click on the map it sits on the page.
-// The search field and the style menu handle their own Esc
+// Esc closes the innermost open thing wherever the focus is: after a click on the map it sits on the page
+// (Safari does not focus a clicked button either). The search field handles its own Esc
 const onDocumentKeydown = (e: KeyboardEvent) => {
 	if (e.key !== 'Escape' || e.defaultPrevented) return;
-	const target = e.target as Node;
-	if (searchBox.value?.contains(target) || styleMenu.value?.contains(target)) return;
-	if (isResetCollectedAsked.value) cancelResetCollected();
+	if (searchBox.value?.contains(e.target as Node)) return;
+	if (isStyleMenuOpen.value) closeStyleMenu();
+	else if (isResetCollectedAsked.value) cancelResetCollected();
 	else if (isPointPopup.value || isCardShown.value || selectedGroup.value) closeCard();
 };
 
@@ -754,7 +763,14 @@ watch(isCardShown, isCardOpen => {
 	if (isCardOpen && (isMobile.value || (isNarrow.value && !isPanelCollapsed.value))) isLegendOpen.value = false;
 });
 
-const otherStyle = computed((): F76MapStyle => mapStyle.value === 'paper' ? 'military' : 'paper');
+const prefetchOtherStyles = () => {
+	for (const style of MAP_STYLES) if (style !== mapStyle.value) void canvas.value?.prefetchStyle(style);
+};
+const onSatellite = (available: boolean) => {
+	satelliteAvailable.value = available;
+	// A link to the satellite map in a browser that can't show it
+	if (!available && mapStyle.value === 'satellite') setStyle('paper');
+};
 
 const iconUrl = (icon: string) => `/public/img/f76/map/icons/${icon}.svg`;
 
@@ -1002,7 +1018,7 @@ onMounted(() => {
 	document.addEventListener('keydown', onDocumentKeydown);
 	const { m, region, style, layers: layerParam, find, xy, icons, labels } = route.query;
 	if (typeof xy === 'string') coordinatePoint.value = parseCoordinates(xy);
-	if (style === 'military') mapStyle.value = style;
+	if (style === 'military' || style === 'satellite') mapStyle.value = style;
 	if (icons === '0') showIcons.value = false;
 	labelsFromLink = labels === '0';
 	if (labelsFromLink || localStorage.getItem(LABELS_KEY) === '0') showLabels.value = false;
@@ -1437,6 +1453,7 @@ useHead(headInput);
 				:overlay-zones="overlayZones"
 				:region-labels="regionLabels"
 				:map-style="mapStyle"
+				@satellite="onSatellite"
 				:selected-id="selectedId"
 				:highlight-id="highlightId"
 				:show-icons="showIcons"
@@ -1520,14 +1537,14 @@ useHead(headInput);
 				</div>
 			</section>
 
-			<div ref="styleMenu" class="map-style-menu" :class="{ open: isStyleMenuOpen }" @pointerenter="canvas?.prefetchStyle(otherStyle)">
-				<button type="button" class="map-style-button" aria-label="Подложка карты" aria-haspopup="true" :aria-expanded="isStyleMenuOpen" @click="isStyleMenuOpen = !isStyleMenuOpen" @focus="canvas?.prefetchStyle(otherStyle)">
+			<div ref="styleMenu" class="map-style-menu" :class="{ open: isStyleMenuOpen }" @pointerenter="prefetchOtherStyles">
+				<button type="button" class="map-style-button" aria-label="Подложка карты" aria-haspopup="true" :aria-expanded="isStyleMenuOpen" @click="isStyleMenuOpen = !isStyleMenuOpen" @focus="prefetchOtherStyles">
 					<Icon :icon="faLayerGroup" />
 				</button>
 				<ul class="map-style-list dropdown-menu">
-					<li v-for="style in MAP_STYLES" :key="style">
-						<button type="button" class="dropdown-item" :class="{ active: mapStyle === style }" :aria-current="mapStyle === style ? 'true' : undefined" @click="setStyle(style)">
-							<Icon :icon="faCheck" class="map-menu-check" />{{ MAP_STYLE_TITLES[style] }}
+					<li v-for="style in shownStyles" :key="style">
+						<button type="button" class="dropdown-item py-2 px-3" :class="{ active: mapStyle === style }" :aria-current="mapStyle === style ? 'true' : undefined" @click="setStyle(style)">
+							{{ MAP_STYLE_TITLES[style] }}
 						</button>
 					</li>
 				</ul>
@@ -2239,49 +2256,20 @@ $pts-bg: #a2295f;
 	border-radius: 8px;
 	font-size: 1.1rem;
 
-	// The menu opens over the button, which would show through it
 	.open > & {
-		visibility: hidden;
-	}
-
-	@media (hover: hover) {
-		.map-style-menu:hover > & {
-			visibility: hidden;
-		}
+		color: var(--bs-primary);
 	}
 }
 
-// The navbar's dropdown, opened over the button
+// The navbar's dropdown, beside the button: the map edge is to its right
 .map-style-list {
-	right: 0;
+	right: calc(100% + 0.5rem);
 	bottom: 0;
 	margin: 0;
 	white-space: nowrap;
 
-	.dropdown-item {
-		display: flex;
-		align-items: center;
-	}
-
 	.open > & {
 		display: block;
-	}
-
-	@media (hover: hover) {
-		.map-style-menu:hover > & {
-			display: block;
-		}
-	}
-}
-
-// Marks what is on; the active items are also gold
-.map-menu-check {
-	width: 1.5rem;
-	font-size: 0.8rem;
-	visibility: hidden;
-
-	.active > & {
-		visibility: visible;
 	}
 }
 

@@ -4,26 +4,60 @@
 // frames, which stuttered.
 
 const PREFETCH_LANES = 4;
+// Compressed files kept for the page: the satellite style has tens of thousands, a long visit would keep them all.
+// Past the limit the least recently used go (the browser's HTTP cache usually still has them)
+const FILES_MAX_BYTES = 64 << 20;
 // Waits before the second and the third attempt
 const RETRY_DELAYS = [500, 2000];
 
 type Decoded = { id: number; bitmap?: ImageBitmap };
 
 export const createTileLoader = () => {
+	// In order of use, oldest first
 	const files = new Map<string, Promise<Blob>>();
+	const sizes = new Map<string, number>();
+	let filesBytes = 0;
+	const forget = (url: string) => {
+		files.delete(url);
+		filesBytes -= sizes.get(url) ?? 0;
+		sizes.delete(url);
+	};
+	const trim = () => {
+		for (const url of sizes.keys()) {
+			if (filesBytes <= FILES_MAX_BYTES) return;
+			forget(url);
+		}
+	};
 	// Weak: a bitmap OpenLayers has dropped must stay collectable
 	const bitmaps = new Map<WeakRef<ImageBitmap>, string>();
 	let disposed = false;
 
 	const fetchFile = (url: string, priority: RequestPriority) => {
 		let file = files.get(url);
-		if (!file) {
+		if (file) {
+			files.delete(url);
+			files.set(url, file);
+			const size = sizes.get(url);
+			if (size !== undefined) {
+				sizes.delete(url);
+				sizes.set(url, size);
+			}
+		} else {
 			file = fetch(url, { priority }).then(r => {
 				if (!r.ok) throw new Error(`Map tile ${url}: ${r.status}`);
 				return r.blob();
 			});
 			files.set(url, file);
-			file.catch(() => files.delete(url));
+			const fetched = file;
+			file.then(blob => {
+				// Dropped meanwhile (disposed, released or failed to decode)
+				if (files.get(url) !== fetched) return;
+				sizes.set(url, blob.size);
+				filesBytes += blob.size;
+				trim();
+			}, () => {
+				if (files.get(url) === fetched) forget(url);
+			});
 		}
 		return file;
 	};
@@ -64,7 +98,7 @@ export const createTileLoader = () => {
 				if (disposed) throw new Error('Map closed');
 				const bitmap = await decode(file).catch(e => {
 					// Not an image (an error page with status 200) or no longer readable: fetched anew
-					files.delete(url);
+					forget(url);
 					throw e;
 				});
 				if (disposed) {
@@ -81,13 +115,22 @@ export const createTileLoader = () => {
 		}
 	};
 
-	// A few at a time and at low priority: the visitor may be waiting for a layer or the search meanwhile
-	const prefetch = (urls: string[]) => {
+	// Named queues: a new call with the same name drops what the previous one has not fetched yet
+	const queues = new Map<string, { cancelled: boolean }>();
+
+	// A few at a time and, unless asked otherwise, at low priority: the visitor may be waiting for a layer or the search
+	const prefetch = (urls: string[], priority: RequestPriority = 'low', name?: string) => {
+		const run = { cancelled: false };
+		if (name) {
+			const previous = queues.get(name);
+			if (previous) previous.cancelled = true;
+			queues.set(name, run);
+		}
 		const queue = urls.values();
 		for (let i = 0; i < PREFETCH_LANES; i++) void (async () => {
 			for (const url of queue) {
-				if (disposed) return;
-				await fetchFile(url, 'low').catch(() => {});
+				if (disposed || run.cancelled) return;
+				await fetchFile(url, priority).catch(() => {});
 			}
 		})();
 	};
@@ -109,6 +152,8 @@ export const createTileLoader = () => {
 		waiting.clear();
 		release('');
 		files.clear();
+		sizes.clear();
+		filesBytes = 0;
 	};
 
 	return { load, prefetch, release, dispose };

@@ -40,20 +40,27 @@ const emit = defineEmits<{
 	// Points drawn as one numbered circle that no zoom separates: the page lists them in the popup at `at`
 	selectGroup: [ids: string[], at: { mapX: number; mapY: number }];
 	ready: [];
+	// Whether the satellite style can be shown: its files are there and the browser decodes AVIF
+	satellite: [available: boolean];
 }>();
 
 // The map texture is 4096×4096; its pixels are the map's coordinate units (OpenLayers' y axis points up).
 const MAP_SIZE = 4096;
 const EXTENT = [0, 0, MAP_SIZE, MAP_SIZE];
-// 512px tiles, levels 0–3: level 0 is the whole map in one tile, level 3 is the texture at full size.
+// 512px tiles: level 0 is the whole map in one tile, level 3 is the paper texture at full size, level 8 the satellite
+// render at about its own resolution.
 const TILE_SIZE = 512;
-const TILE_RESOLUTIONS = [8, 4, 2, 1];
+const TILE_RESOLUTIONS = [8, 4, 2, 1, 0.5, 0.25, 0.125, 0.0625, 0.03125];
+const STYLE_MAX_LEVEL: Record<F76MapStyle, number> = { paper: 3, military: 3, satellite: 8 };
 // Decoded tiles OpenLayers keeps, 1 MB each: the browser can't discard them itself, and phones are short of memory.
 // OpenLayers raises it for a screen that shows more
 const TILE_CACHE_SIZE = 32;
-// Past resolution 1 the browser stretches the last level.
-const VIEW_RESOLUTIONS = [16, ...TILE_RESOLUTIONS, 0.5, 0.25];
-const MAP_STYLES: F76MapStyle[] = ['paper', 'military'];
+// Paper stretches its last level 4×; the satellite stops at its own resolution (stretched, the render only blurs)
+const VIEW_RESOLUTIONS = [16, ...TILE_RESOLUTIONS];
+const STYLE_MIN_RESOLUTION: Record<F76MapStyle, number> = { paper: 0.25, military: 0.25, satellite: 0.03125 };
+// Levels every style fetches whole once it is shown or expected: 85 tiles; deeper ones only as they come on screen
+const PREFETCH_MAX_LEVEL = 3;
+const MAP_STYLES: F76MapStyle[] = ['paper', 'military', 'satellite'];
 // Location names appear from this resolution down; region names stay half a zoom level longer
 const LABEL_MAX_RESOLUTION = 2;
 const REGION_MIN_RESOLUTION = 1.4;
@@ -69,7 +76,21 @@ const POINT_RADIUS_STOPS: [number, number][] = [[0.25, 9], [1, 7], [4, 5], [16, 
 const GROUP_RADIUS_EXTRA = 4;
 
 const ASSETS = '/public/img/f76/map';
-const tileUrl = (style: F76MapStyle, z: number, x: number, y: number) => `${ASSETS}/tiles/${style}/${z}/${x}/${y}.webp`;
+// The satellite set lives apart from the map's own files (the parser replaces their folder whole). Its version.json
+// gives a version per level-4 block: a partial update changes the tiles' URLs only where they changed
+const SATELLITE = '/public/img/f76/map-satellite';
+interface SatelliteVersion {
+	blockZoom: number;
+	top: string;
+	blocks: string[][];
+}
+let satelliteVersion: SatelliteVersion | null = null;
+const tileUrl = (style: F76MapStyle, z: number, x: number, y: number) => {
+	if (style !== 'satellite') return `${ASSETS}/tiles/${style}/${z}/${x}/${y}.webp`;
+	const v = satelliteVersion!;
+	const shift = z - v.blockZoom;
+	return `${SATELLITE}/${z}/${x}/${y}.avif?v=${shift < 0 ? v.top : v.blocks[y >> shift]![x >> shift]}`;
+};
 const iconUrl = (icon: string) => `${ASSETS}/icons/${icon}.svg`;
 const PIN_SVG = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
 	'<svg xmlns="http://www.w3.org/2000/svg" width="28" height="38" viewBox="0 0 28 38">'
@@ -104,6 +125,7 @@ const REGION_MIN_SCALE = 0.45;
 let map: OlMap | null = null;
 let atlas: IconAtlas | null = null;
 const tileLayers = new Map<F76MapStyle, TileLayerType>();
+const tileGrids = new Map<F76MapStyle, import('ol/tilegrid/TileGrid').default>();
 let markerLayer: WebGLVectorLayer | null = null;
 let objectLayer: WebGLVectorLayer | null = null;
 // WebGL draws no text: numbered circles (grouped points, interiors with several copies) are a canvas layer
@@ -126,7 +148,7 @@ let tiles: ReturnType<typeof createTileLoader> | null = null;
 // Only while nothing draws the style, or right before it is drawn anew
 const dropDecodedTiles = (style: F76MapStyle) => {
 	tileLayers.get(style)?.clearRenderer();
-	tiles?.release(`${ASSETS}/tiles/${style}/`);
+	tiles?.release(style === 'satellite' ? `${SATELLITE}/` : `${ASSETS}/tiles/${style}/`);
 };
 // OpenLayers never asks again for a tile that failed: once the connection is back, its layer starts over
 const failedStyles = new Set<F76MapStyle>();
@@ -139,11 +161,52 @@ const reloadFailedTiles = () => {
 };
 const prefetchedStyles = new Set<F76MapStyle>();
 
-const prefetchStyle = (style: F76MapStyle) => {
+let satelliteCheck: Promise<boolean> | null = null;
+const checkSatellite = () => satelliteCheck ??= (async () => {
+	try {
+		const response = await fetch(`${SATELLITE}/version.json`, { cache: 'no-cache' });
+		if (!response.ok) throw new Error(`Satellite map: ${response.status}`);
+		satelliteVersion = await response.json() as SatelliteVersion;
+		if (!tiles) return false;
+		(await tiles.load(tileUrl('satellite', 0, 0, 0))).close();
+		emit('satellite', true);
+		return true;
+	} catch (e) {
+		console.warn('Satellite map unavailable', e);
+		emit('satellite', false);
+		// A network blip must not cost the style for the whole visit: the next hover of the menu, or the connection
+		// coming back, asks again
+		satelliteCheck = null;
+		satelliteVersion = null;
+		return false;
+	}
+})();
+
+const retrySatellite = () => {
+	if (satelliteCheck === null) void checkSatellite();
+};
+
+// Out no further than the first level at which the whole map fits the free part of the screen: the list's far levels
+// are for small screens, on a big one they left a speck in the middle
+const updateMinZoom = () => {
+	const size = map?.getSize();
+	if (!map || !size) return;
+	const fit = MAP_SIZE / Math.max(1, Math.min(size[0]! - props.coveredLeft, size[1]!));
+	let min = 0;
+	while (min + 1 < VIEW_RESOLUTIONS.length && VIEW_RESOLUTIONS[min + 1]! >= fit) min++;
+	if (map.getView().getMinZoom() !== min) map.getView().setMinZoom(min);
+};
+
+// Levels a style may show, closest last
+const styleResolutions = (style: F76MapStyle) => VIEW_RESOLUTIONS.filter(r => r >= STYLE_MIN_RESOLUTION[style]);
+
+const prefetchStyle = async (style: F76MapStyle) => {
+	if (!tiles || prefetchedStyles.has(style)) return;
+	if (style === 'satellite' && !await checkSatellite()) return;
 	if (!tiles || prefetchedStyles.has(style)) return;
 	prefetchedStyles.add(style);
 	const urls: string[] = [];
-	for (let z = 0; z < TILE_RESOLUTIONS.length; z++) {
+	for (let z = 0; z <= Math.min(STYLE_MAX_LEVEL[style], PREFETCH_MAX_LEVEL); z++) {
 		const count = 1 << z;
 		for (let x = 0; x < count; x++)
 			for (let y = 0; y < count; y++) urls.push(tileUrl(style, z, x, y));
@@ -414,7 +477,7 @@ const openGroup = (group: F76MapPoint[]) => {
 	const resolution = view?.getResolution();
 	if (!view || !resolution) return;
 	const center = groupCenter(group);
-	const split = VIEW_RESOLUTIONS.find(r => r < resolution * 0.99 && groupPoints(group, r).length > 1);
+	const split = styleResolutions(props.mapStyle).find(r => r < resolution * 0.99 && groupPoints(group, r).length > 1);
 	if (!split) {
 		emit('selectGroup', group.map(p => p.id), center);
 		return;
@@ -476,15 +539,25 @@ onMounted(async () => {
 	PolygonClass = Polygon;
 
 	const projection = new Projection({ code: 'f76-appalachia', units: 'pixels', extent: EXTENT });
-	const tileGrid = new TileGrid({ extent: EXTENT, origin: [0, MAP_SIZE], resolutions: TILE_RESOLUTIONS, tileSize: TILE_SIZE });
 
 	// One layer per style: a switch shows the new one under the old and drops the old once it has rendered.
 	// preload keeps the lower levels drawn, so a tile not decoded yet shows blurry instead of a hole.
 	tiles = createTileLoader();
 	for (const style of MAP_STYLES) {
+		// Each style its own levels: paper has none past 3, and asking would only fetch 404s
+		const tileGrid = new TileGrid({
+			extent: EXTENT, origin: [0, MAP_SIZE], resolutions: TILE_RESOLUTIONS.slice(0, STYLE_MAX_LEVEL[style] + 1), tileSize: TILE_SIZE,
+		});
+		tileGrids.set(style, tileGrid);
+		const loader = style === 'satellite'
+			? async (z: number, x: number, y: number) => {
+				if (!await checkSatellite()) throw new Error('Satellite map unavailable');
+				return tiles!.load(tileUrl(style, z, x, y));
+			}
+			: (z: number, x: number, y: number) => tiles!.load(tileUrl(style, z, x, y));
 		tileLayers.set(style, new TileLayer({
 			cacheSize: TILE_CACHE_SIZE,
-			source: new ImageTile({ loader: (z, x, y) => tiles!.load(tileUrl(style, z, x, y)), projection, tileGrid, wrapX: false, transition: 0 }),
+			source: new ImageTile({ loader, projection, tileGrid, wrapX: false, transition: 0 }),
 			preload: Infinity,
 			visible: style === props.mapStyle,
 		}));
@@ -671,6 +744,7 @@ onMounted(async () => {
 			projection,
 			center: [MAP_SIZE / 2, MAP_SIZE / 2],
 			resolutions: VIEW_RESOLUTIONS,
+			maxZoom: styleResolutions(props.mapStyle).length - 1,
 			extent: EXTENT,
 			constrainOnlyCenter: true,
 			showFullExtent: true,
@@ -679,10 +753,13 @@ onMounted(async () => {
 		}),
 	});
 	map = olMap;
+	updateMinZoom();
+	olMap.on('change:size', updateMinZoom);
 
 	for (const [style, layer] of tileLayers)
 		layer.getSource()!.on('tileloaderror', () => { failedStyles.add(style); });
 	window.addEventListener('online', reloadFailedTiles);
+	window.addEventListener('online', retrySatellite);
 
 	const interactions = olMap.getInteractions();
 	// The stock wheel zoom restarts its easing on every notch, which reads as jerks; this one eases toward a
@@ -831,7 +908,23 @@ onMounted(async () => {
 
 	// After the first frame: every tile of the current style. The other style is fetched only when the page
 	// expects a switch (see prefetchStyle in defineExpose): ~2–4 MB per style, too much to take on every visit.
-	olMap.once('rendercomplete', () => prefetchStyle(props.mapStyle));
+	olMap.once('rendercomplete', () => {
+		void prefetchStyle(props.mapStyle);
+		// Checked once the map shows, so the menu can offer it; the style itself loads only when picked
+		if (props.mapStyle !== 'satellite') void checkSatellite();
+	});
+	// The deep levels are fetched only as they come on screen: when the map stops, the ring of tiles around it
+	// comes in quietly, so a short pan finds them ready
+	olMap.on('moveend', () => {
+		const view = olMap.getView();
+		const size = olMap.getSize();
+		if (!size) return;
+		const resolution = view.getResolution()!;
+		// Half a screen on each side
+		const [w, h] = [size[0]! * resolution, size[1]! * resolution];
+		const center = view.getCenter()!;
+		prefetchArea(props.mapStyle, [center[0]! - w, center[1]! - h, center[0]! + w, center[1]! + h], resolution, 'low', 'around');
+	});
 
 	emit('ready');
 	// After 'ready': the page flies to a point from the URL then, and the popup waits for the flight to end before panning
@@ -848,24 +941,41 @@ onBeforeUnmount(() => {
 	map?.dispose();
 	map = null;
 	window.removeEventListener('online', reloadFailedTiles);
+	window.removeEventListener('online', retrySatellite);
 	tiles?.dispose();
 	tiles = null;
 });
 
-watch(() => props.mapStyle, (style, previous) => {
+const showStyle = (style: F76MapStyle) => {
 	const next = tileLayers.get(style);
-	const old = tileLayers.get(previous);
-	if (!map || !next || !old) return;
-	prefetchStyle(style);
+	if (!map || !next) return;
+	map.getView().setMaxZoom(styleResolutions(style).length - 1);
+	void prefetchStyle(style);
 	next.setZIndex(-1);
 	next.setVisible(true);
 	map.once('rendercomplete', () => {
 		// Another switch may have happened meanwhile
 		if (props.mapStyle !== style) return;
-		old.setVisible(false);
-		dropDecodedTiles(previous);
+		// Every other layer still shown: a quick second switch leaves more than one under the new style
+		for (const [other, layer] of tileLayers)
+			if (other !== style && layer.getVisible()) {
+				layer.setVisible(false);
+				dropDecodedTiles(other);
+			}
 		next.setZIndex(0);
 	});
+};
+
+watch(() => props.mapStyle, style => {
+	const view = map?.getView();
+	if (!view) return;
+	// Closer than the new style goes (paper past its texture): back out first, on the old style, then switch
+	const limit = STYLE_MIN_RESOLUTION[style];
+	if (view.getResolution()! < limit * 0.999)
+		view.animate({ resolution: limit, duration: 300 }, () => {
+			if (props.mapStyle === style) showStyle(style);
+		});
+	else showStyle(style);
 });
 
 watch(() => props.markers, markers => {
@@ -895,6 +1005,7 @@ watch(() => props.popupAt && `${props.popupAt.mapX},${props.popupAt.mapY}`, setP
 
 watch(() => props.coveredLeft, covered => {
 	if (map) map.getView().padding = [0, 0, 0, covered];
+	updateMinZoom();
 	panToPopup();
 });
 
@@ -903,8 +1014,27 @@ watch(() => props.showLabels, show => labelLayer?.setVisible(show));
 
 const flyTo = (point: { mapX: number; mapY: number }) => {
 	const view = map?.getView();
-	if (!view) return;
-	view.animate({ center: [point.mapX, MAP_SIZE - point.mapY], resolution: Math.min(view.getResolution() ?? 1, 1), duration: 600 });
+	const size = map?.getSize();
+	if (!view || !size) return;
+	const center = [point.mapX, MAP_SIZE - point.mapY];
+	const resolution = Math.min(view.getResolution() ?? 1, 1);
+	// The landing's tiles first, while the flight goes: it ends on a sharp map more often than on blur
+	const [w, h] = [size[0]! * resolution / 2, size[1]! * resolution / 2];
+	prefetchArea(props.mapStyle, [center[0]! - w, center[1]! - h, center[0]! + w, center[1]! + h], resolution, 'high', 'landing');
+	view.animate({ center, resolution, duration: 600 });
+};
+
+// Tiles of the style covering the area at the level the resolution draws
+// The queue named by `queue` replaces the previous one: the view has moved on, its tiles are no longer wanted
+const prefetchArea = (style: F76MapStyle, extent: number[], resolution: number, priority: RequestPriority, queue: string) => {
+	const grid = tileGrids.get(style);
+	if (!tiles || !grid || (style === 'satellite' && !satelliteVersion)) return;
+	const z = grid.getZForResolution(resolution);
+	const urls: string[] = [];
+	const clipped = [Math.max(extent[0]!, 0), Math.max(extent[1]!, 0), Math.min(extent[2]!, MAP_SIZE), Math.min(extent[3]!, MAP_SIZE)];
+	if (clipped[0]! >= clipped[2]! || clipped[1]! >= clipped[3]!) return;
+	grid.forEachTileCoord(clipped, z, ([tz, x, y]) => { urls.push(tileUrl(style, tz!, x!, y!)); });
+	tiles.prefetch(urls, priority, queue);
 };
 
 const zoomBy = (delta: number) => {

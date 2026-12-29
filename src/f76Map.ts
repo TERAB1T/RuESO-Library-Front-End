@@ -1,4 +1,4 @@
-export type F76MapStyle = 'paper' | 'military';
+export type F76MapStyle = 'paper' | 'military' | 'satellite';
 
 // A point drawn over the map: a layer's point or a found item's. colorIndex picks its color from POINT_COLORS.
 export interface F76MapPoint {
