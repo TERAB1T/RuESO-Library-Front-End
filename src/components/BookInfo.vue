@@ -32,6 +32,7 @@ const relatedBooks = computed(() => {
 	const start = Math.max(0, Math.min(current - 3, books.length - RELATED_WINDOW));
 	return books.map((book, index) => ({ ...book, isVisible: !isFolded || (index >= start && index < start + RELATED_WINDOW) }));
 });
+const lastVisibleId = computed(() => relatedBooks.value.filter(({ isVisible }) => isVisible).pop()?.id);
 const foldedCount = computed(() => relatedBooks.value.filter(({ isVisible }) => !isVisible).length);
 
 // A card with places can be taller than the window, and a sticky one would hide its bottom.
@@ -115,7 +116,7 @@ const SKELETON_LABELS = computed(() => ['Категория', 'Оригинал�
 					<h5>Связанные книги</h5>
 					<div class="series">
 						<!-- v-show, not v-if: folded books stay in the HTML as links for search engines. -->
-						<RouterLink v-for="relatedBook in relatedBooks" v-show="relatedBook.isVisible" :key="relatedBook.id" :to="`/library/${game}/${relatedBook.id}-${relatedBook.slug}`" class="series-book" :class="{ 'current': book.id === relatedBook.id }" @mouseenter="prefetchBook(relatedBook.id)">
+						<RouterLink v-for="relatedBook in relatedBooks" v-show="relatedBook.isVisible" :key="relatedBook.id" :to="`/library/${game}/${relatedBook.id}-${relatedBook.slug}`" class="series-book" :class="{ 'current': book.id === relatedBook.id, 'last': relatedBook.id === lastVisibleId }" @mouseenter="prefetchBook(relatedBook.id)">
 							{{ relatedBook.titleRu }}
 						</RouterLink>
 					</div>
@@ -204,17 +205,7 @@ const SKELETON_LABELS = computed(() => ['Категория', 'Оригинал�
 }
 
 .series {
-	position: relative;
-
-	&::before {
-		content: '';
-		position: absolute;
-		left: 5px;
-		top: 1rem;
-		bottom: 1rem;
-		width: 2px;
-		background: rgba(255, 255, 255, 0.12);
-	}
+	isolation: isolate;
 }
 
 .series-book {
@@ -236,6 +227,18 @@ const SKELETON_LABELS = computed(() => ['Категория', 'Оригинал�
 		height: 8px;
 		border-radius: 50%;
 		background: #52525b;
+	}
+
+	// The line from this dot to the next one; titles can take several lines.
+	&:not(.last)::after {
+		content: '';
+		position: absolute;
+		z-index: -1;
+		left: 5px;
+		top: 1rem;
+		bottom: -1rem;
+		width: 2px;
+		background: rgba(255, 255, 255, 0.12);
 	}
 
 	&:hover {
