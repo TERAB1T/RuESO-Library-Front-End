@@ -30,7 +30,10 @@ import type {
 	F76MapItemPoints,
 	F76MapLayerContents,
 	F76MapMarkerArea,
-	ServerFilter
+	ServerFilter,
+	LibraryAddon,
+	LibraryGame,
+	LibrarySection
 } from '@/types';
 import type { UseQueryReturnType } from '@tanstack/vue-query'
 import type { ComputedRef, MaybeRef, Ref } from 'vue';
@@ -124,31 +127,50 @@ const prefetchFirstPage = (queryClient: any, queryKey: unknown[], path: string, 
 
 // Fetches
 
-export const useFetchBook = (bookId: ComputedRef<number>): UseQueryReturnType<Book, Error> => {
+// Library. ESO has its own endpoints; those of the other games mirror them under /games/:game.
+const libraryPath = (game: string) => game === 'eso' ? '/api/library' : `/api/library/games/${game}`;
+
+const booksUrl = (game: string, section: LibrarySection, page: number, filter: string) =>
+	`${libraryPath(game)}/${section}?page=${page}&page_size=${LIBRARY_PAGE_SIZE}&filter=${encodeURIComponent(filter)}`;
+
+export const useFetchLibraryGames = (): UseQueryReturnType<LibraryGame[], Error> => {
 	return useQuery({
-		queryKey: ['book', bookId],
-		queryFn: () => fetchApi(prepareURL(`/api/library/books/${bookId.value}`)),
+		queryKey: ['library_games'],
+		queryFn: () => fetchApi(prepareURL('/api/library/games')),
 		staleTime: DEFAULT_STALE_TIME,
 	});
 }
 
-export const useFetchBooks = (categoryId: ComputedRef<number>, patchVersion: ComputedRef<string>, currentPage: ComputedRef<number>, pageSize: number, filter: Ref<string>): UseQueryReturnType<BooksResponse, Error> => {
+export const useFetchBook = (game: ComputedRef<string>, bookId: ComputedRef<string>): UseQueryReturnType<Book | null, Error> => {
 	return useQuery({
-		queryKey: ['books', categoryId, patchVersion, { currentPage, pageSize, filter }],
-		queryFn: () => {
-			if (categoryId.value !== -1) return fetchApi(prepareURL(`/api/library/categories/${categoryId.value}?page=${currentPage.value}&page_size=${pageSize}&filter=${encodeURIComponent(filter.value)}`));
-			else if (patchVersion.value !== '-1') return fetchApi(prepareURL(`/api/library/patches/${patchVersion.value}?page=${currentPage.value}&page_size=${pageSize}&filter=${encodeURIComponent(filter.value)}`));
-			else return fetchApi(prepareURL(`/api/library/books?page=${currentPage.value}&page_size=${pageSize}&filter=${encodeURIComponent(filter.value)}`));
-		},
+		queryKey: ['book', game, bookId],
+		queryFn: () => fetchApi(prepareURL(`${libraryPath(game.value)}/books/${bookId.value}`)),
+		staleTime: DEFAULT_STALE_TIME,
+	});
+}
+
+export const useFetchBooks = (game: ComputedRef<string>, section: ComputedRef<LibrarySection>, currentPage: ComputedRef<number>, filter: Ref<string>): UseQueryReturnType<BooksResponse | null, Error> => {
+	return useQuery({
+		queryKey: ['books', game, section, { currentPage, filter }],
+		queryFn: () => fetchApi(prepareURL(booksUrl(game.value, section.value, currentPage.value, filter.value))),
 		staleTime: DEFAULT_STALE_TIME,
 		placeholderData: keepPreviousData
 	});
 }
 
-export const useFetchCategories = (): UseQueryReturnType<Category[], Error> => {
+export const useFetchCategories = (game: ComputedRef<string>): UseQueryReturnType<Category[], Error> => {
 	return useQuery({
-		queryKey: ['categories'],
-		queryFn: () => fetchApi(prepareURL('/api/library/categories')),
+		queryKey: ['categories', game],
+		queryFn: () => fetchApi(prepareURL(`${libraryPath(game.value)}/categories`)),
+		staleTime: Infinity,
+	});
+}
+
+/** Patches of ESO, add-ons of the other games. */
+export const useFetchReleases = (game: ComputedRef<string>): UseQueryReturnType<Patch[] | LibraryAddon[], Error> => {
+	return useQuery({
+		queryKey: ['releases', game],
+		queryFn: () => fetchApi(prepareURL(`${libraryPath(game.value)}/${game.value === 'eso' ? 'patches' : 'addons'}`)),
 		staleTime: Infinity,
 	});
 }
@@ -169,7 +191,6 @@ export const useFetchPatchBooksExport = (patchVersion: ComputedRef<string>): Use
 		staleTime: Infinity,
 	});
 }
-
 
 export const useFetchAtomicShopItem = (itemFormId: ComputedRef<string>): UseQueryReturnType<AtomicShopItem, Error> => {
 	return useQuery({
@@ -345,8 +366,6 @@ const useUpdatedQuery = <T>(select: (updated: Updated) => T): UseQueryReturnType
 
 export const useFetchUpdated = () => useUpdatedQuery(updated => updated);
 
-export const useFetchLibraryUpdated = () => useUpdatedQuery<LastModified>(updated => updated.library);
-
 export const useFetchGlossaryUpdated = (type: string) => useUpdatedQuery<GlossaryUpdated | undefined>(updated => updated.glossary[type]);
 
 export const useFetchAtomicShopUpdated = () => useUpdatedQuery<LastModified>(updated => updated.f76AtomicShop);
@@ -359,34 +378,21 @@ export const useFetchCrownCratesUpdated = () => useUpdatedQuery<LastModified>(up
 
 // Prefetches
 
-export const usePrefetchBook = useDebounceFn((queryClient: any, bookId: number) => {
+export const usePrefetchBook = useDebounceFn((queryClient: any, game: string, bookId: number | string) => {
 	queryClient.prefetchQuery({
-		queryKey: ['book', bookId],
-		queryFn: () => fetchApi(prepareURL(`/api/library/books/${bookId}`)),
+		queryKey: ['book', game, String(bookId)],
+		queryFn: () => fetchApi(prepareURL(`${libraryPath(game)}/books/${bookId}`)),
 		staleTime: DEFAULT_STALE_TIME,
 	});
 }, DEBOUNCE_DELAY);
 
-export const usePrefetchCategory = useDebounceFn((queryClient: any, categoryId: number | undefined) => {
-	if (categoryId === undefined || categoryId === -1) return;
-
+export const usePrefetchBooks = useDebounceFn((queryClient: any, game: string, section: LibrarySection) => {
 	queryClient.prefetchQuery({
-		queryKey: ['books', categoryId, '-1', { currentPage: 1, pageSize: LIBRARY_PAGE_SIZE, filter: '' }],
-		queryFn: () => fetchApi(prepareURL(`/api/library/categories/${categoryId}?page=1&page_size=${LIBRARY_PAGE_SIZE}`)),
+		queryKey: ['books', game, section, { currentPage: 1, filter: '' }],
+		queryFn: () => fetchApi(prepareURL(booksUrl(game, section, 1, ''))),
 		staleTime: DEFAULT_STALE_TIME
 	});
 }, DEBOUNCE_DELAY);
-
-export const usePrefetchPatch = useDebounceFn((queryClient: any, patchVersion: string | undefined) => {
-	if (patchVersion === undefined) return;
-
-	queryClient.prefetchQuery({
-		queryKey: ['books', -1, patchVersion, { currentPage: 1, pageSize: LIBRARY_PAGE_SIZE, filter: '' }],
-		queryFn: () => fetchApi(prepareURL(`/api/library/patches/${patchVersion}?page=1&page_size=${LIBRARY_PAGE_SIZE}`)),
-		staleTime: DEFAULT_STALE_TIME
-	});
-}, DEBOUNCE_DELAY);
-
 
 export const usePrefetchCrownCrate = useDebounceFn((queryClient: any, crateId: number) => {
 	queryClient.prefetchQuery({

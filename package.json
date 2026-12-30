@@ -26,9 +26,9 @@
 		"@fortawesome/free-solid-svg-icons": "^7.3.1",
 		"@fortawesome/vue-fontawesome": "^3.3.3",
 		"@popperjs/core": "^2.11.8",
-		"@tanstack/vue-query": "^5.108.8",
+		"@tanstack/vue-query": "^5.109.0",
 		"@types/bootstrap": "^5.2.11",
-		"@types/bun": "^1.4.5",
+		"@types/bun": "^1.5.0",
 		"@types/compression": "^1.8.1",
 		"@types/express": "^5.0.6",
 		"@unhead/vue": "^3.5.5",
@@ -37,10 +37,10 @@
 		"compression": "^1.8.2",
 		"datatables.net-bs5": "^3.1.8",
 		"datatables.net-vue3": "^3.0.8",
-		"elysia": "^1.4.32",
+		"elysia": "^1.4.34",
 		"embla-carousel-vue": "8.6.0",
 		"json-server": "^1.0.0-beta.15",
-		"lru-cache": "^11.6.0",
+		"lru-cache": "^11.6.8",
 		"meshoptimizer": "^1.3.0",
 		"ol": "^10.11.0",
 		"photoswipe": "^5.4.4",
@@ -48,7 +48,7 @@
 		"sirv": "^3.0.2",
 		"three": "^0.187.0",
 		"vue": "^3.5.48",
-		"vue-router": "^5.7.5"
+		"vue-router": "^5.7.7"
 	},
 	"devDependencies": {
 		"@tsconfig/node22": "^22.0.8",
@@ -63,8 +63,8 @@
 		"npm-run-all2": "^8.0.4",
 		"playwright-core": "1.57.0",
 		"typescript": "^5.9.3",
-		"vite": "^8.4.4",
+		"vite": "^8.4.6",
 		"vite-plugin-vue-devtools": "^8.2.1",
-		"vue-tsc": "^3.4.3"
+		"vue-tsc": "^3.4.5"
 	}
 }

@@ -56,7 +56,7 @@ onMounted(async () => {
 								<RouterLink :class="`${isPathStartWith('/rueso') ? 'active' : ''} nav-link py-2 px-3 dropdown-item`" to="/rueso">Модификация RuESO</RouterLink>
 							</li>
 							<li>
-								<RouterLink :class="`${isPathStartWith('/library') ? 'active' : ''} nav-link py-2 px-3 dropdown-item`" to="/library/eso">Библиотека ESO</RouterLink>
+								<RouterLink :class="`${isPathStartWith('/library') ? 'active' : ''} nav-link py-2 px-3 dropdown-item`" to="/library">Библиотека TES</RouterLink>
 							</li>
 							<li>
 								<RouterLink :class="`${isPathStartWith('/eso-crown-crates') ? 'active' : ''} nav-link py-2 px-3 dropdown-item`" to="/eso-crown-crates">Кронные ящики ESO</RouterLink>

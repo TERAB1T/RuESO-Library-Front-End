@@ -2,11 +2,12 @@ import { createRouter, createMemoryHistory, createWebHistory } from 'vue-router'
 import HomeView from '@/views/HomeView.vue'
 import PartnersView from '@/views/PartnersView.vue'
 import RuesoView from '@/views/RuesoView.vue'
-import LibraryView from '@/views/eso-library/LibraryView.vue'
-import BookView from '@/views/eso-library/BookView.vue'
+import LibraryGamesView from '@/views/library/LibraryGamesView.vue'
+import LibraryView from '@/views/library/LibraryView.vue'
+import BookView from '@/views/library/BookView.vue'
 import GlossaryTESView from '@/views/glossaries/GlossaryTESView.vue'
 import GlossaryFalloutView from '@/views/glossaries/GlossaryFalloutView.vue'
-import BooksExportView from '@/views/eso-library/BooksExportView.vue'
+import BooksExportView from '@/views/library/BooksExportView.vue'
 import CrownCratesView from '@/views/eso-crown-crates/CrownCratesView.vue'
 import CrownCrateView from '@/views/eso-crown-crates/CrownCrateView.vue'
 import F76AtomicShopView from '@/views/f76-atomic-shop/F76AtomicShopView.vue'
@@ -15,6 +16,9 @@ import F76CampView from '@/views/f76-camp/F76CampView.vue'
 import F76CampItemView from '@/views/f76-camp/F76CampItemView.vue'
 import F76MapView from '@/views/f76-map/F76MapView.vue'
 import NotFoundView from '@/views/NotFoundView.vue'
+import { LIBRARY_GAMES } from '@/libraryGames'
+
+const LIBRARY_PATH = `/library/:game(${Object.keys(LIBRARY_GAMES).join('|')})`;
 
 export default function createAppRouter() {
 	const router = createRouter({
@@ -33,7 +37,12 @@ export default function createAppRouter() {
 				component: RuesoView,
 			},
 			{
-				path: '/library/eso',
+				path: '/library',
+				name: 'library-games',
+				component: LibraryGamesView,
+			},
+			{
+				path: LIBRARY_PATH,
 				name: 'library',
 				component: LibraryView,
 				children: [
@@ -41,34 +50,23 @@ export default function createAppRouter() {
 						path: 'category/:categoryId(\\d+):slug?',
 						name: 'category',
 						component: LibraryView,
-						beforeEnter: (to, from, next) => {
-							const categoryId = Number(to.params.categoryId);
-							if (isNaN(categoryId)) {
-								next('/404');
-							} else {
-								next();
-							}
-						}
 					},
 					{
 						path: 'patch/:patchVersion(\\d{1,2}\\.\\d{1,2}):slug?',
 						name: 'patch',
 						component: LibraryView,
-					}
+					},
+					{
+						path: 'addon/:addonId(\\d+):slug?',
+						name: 'addon',
+						component: LibraryView,
+					},
 				],
 			},
 			{
-				path: '/library/eso/:bookId(\\d+):slug?',
+				path: `${LIBRARY_PATH}/:bookId(\\w+):slug?`,
 				name: 'book',
 				component: BookView,
-				beforeEnter: (to, from, next) => {
-					const bookId = Number(to.params.bookId);
-					if (isNaN(bookId)) {
-						next('/404');
-					} else {
-						next();
-					}
-				}
 			},
 			{
 				path: '/eso-crown-crates',

@@ -24,7 +24,7 @@ interface HomeSection {
 const isExternal = (link: string) => link.startsWith('http');
 
 let metaTitle = 'RuESO | Все о сериях TES и Fallout';
-let metaDescription = 'Библиотека книг ESO, модификация RuESO, Атомная лавка Fallout 76 и база текстов всех игр The Elder Scrolls и Fallout.';
+let metaDescription = 'Библиотека книг The Elder Scrolls, модификация RuESO, Атомная лавка Fallout 76 и база текстов всех игр The Elder Scrolls и Fallout.';
 let metaLink = 'https://rueso.ru/';
 let metaIcon = 'https://rueso.ru/public/img/main-card-rueso.jpg';
 
@@ -58,10 +58,10 @@ const sections: HomeSection[] = [
 		title: 'The Elder Scrolls',
 		cards: [
 			{
-				link: '/library/eso',
+				link: '/library',
 				image: '/public/img/main-card-library.jpg',
-				title: 'Библиотека ESO',
-				text: 'Все книги ESO на русском и английском с разбивкой по категориям и патчам.',
+				title: 'Библиотека TES',
+				text: 'Все книги, дневники, письма и свитки из игр The Elder Scrolls.',
 			},
 			{
 				link: '/eso-crown-crates',

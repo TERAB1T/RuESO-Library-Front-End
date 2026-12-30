@@ -8,7 +8,7 @@ export const METRIKA_ID = 104360427;
 const MAX_PARAM_LENGTH = 100;
 
 export type GlossaryType = 'tes' | 'fallout';
-export type CatalogSection = 'eso_library' | 'atomic_shop' | 'camp';
+export type CatalogSection = 'eso_library' | 'tes_library' | 'atomic_shop' | 'camp';
 
 declare global {
 	interface Window {
@@ -73,9 +73,9 @@ export const reachGoal = (target: string, params?: Record<string, unknown>) => {
 	gtagCall('event', target, payload ?? {});
 };
 
-/** Downloading the whole ESO library as a file. */
-export const trackLibraryDownload = (format: 'fb2' | 'epub') => {
-	reachGoal('library_download', { format });
+/** Downloading the whole library of a game as a file. */
+export const trackLibraryDownload = (game: string, format: 'fb2' | 'epub') => {
+	reachGoal('library_download', { format, game });
 };
 
 /** Opening the "buy through Bethesda support" guide on an Atomic Shop item page. */

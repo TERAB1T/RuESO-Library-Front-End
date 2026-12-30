@@ -1,24 +1,82 @@
-export type LibraryMobileTab = 'books' | 'categories' | 'patches';
+export type LibraryMobileTab = 'books' | 'categories' | 'releases';
 export type AtomicShopMobileTab = 'items' | 'categories' | 'acquisition';
 export type CampMobileTab = 'items' | 'categories';
 export type ServerFilter = 'all' | 'live' | 'pts';
 
-export interface Book {
-	id: number;
+/** Which books of a game to list. Doubles as the tail of the API path. */
+export type LibrarySection = 'books' | `categories/${number}` | `patches/${string}` | `addons/${number}`;
+
+export interface LibraryGame {
+	code: string;
+	title: string;
+	year: number;
+	booksCount: number;
+}
+
+/** An entry of the library menu: a category or a release (an ESO patch, an add-on of another game). */
+export interface LibraryMenuItem {
+	section: LibrarySection;
+	/** Page address inside the game's catalog. */
+	path: string;
+	title: string;
+	count?: number;
+}
+
+export interface BookListItem {
+	/** A number in ESO; FormID in Oblivion and Skyrim, record id in Morrowind. */
+	id: number | string;
 	titleEn: string;
 	titleRu: string;
-	textEn: string;
-	textRu: string;
 	icon: string;
-	catId: number;
 	slug: string;
-	created: Patch;
-	updated: Patch;
-	group?: Book[];
+	/** ESO lists grouped by category only. */
+	catId?: number;
+	/** Add-on the book comes from; not in ESO. */
+	part?: string | null;
+}
+
+/** The optional fields depend on the game: ESO has patches, the others have add-ons and item data. */
+export interface Book extends BookListItem {
+	textEn: string | null;
+	textRu: string | null;
 	category?: Category;
-	// Antiquities and antiquity sets only
+	editions?: BookEdition[];
+
+	// ESO
+	created?: Patch;
+	updated?: Patch;
+	group?: BookListItem[];
+	/** Antiquities and antiquity sets only. */
 	quality?: number | null;
 	difficulty?: number | null;
+
+	// The other games
+	addon?: Pick<LibraryAddon, 'id' | 'slug'> | null;
+	author?: string | null;
+	/** Skill the book teaches. */
+	skill?: string | null;
+	effects?: string[];
+	/** The first places only; placesCount is the total. */
+	places?: string[];
+	placesCount?: number;
+	weight?: number | null;
+	price?: number | null;
+	series?: { titleRu: string; books: BookListItem[] } | null;
+}
+
+/** The same book in another game of the series. */
+export interface BookEdition extends BookListItem {
+	game: string;
+	gameTitle: string;
+	extent: 'same' | 'part' | 'fuller';
+}
+
+/** An add-on of a game; the base game is one of them, with id 1. */
+export interface LibraryAddon {
+	id: number;
+	slug: string;
+	title: string;
+	booksCount: number;
 }
 
 export interface Patch {
@@ -33,25 +91,24 @@ export interface Patch {
 
 export interface Category {
 	id: number;
-	titleEn: string;
 	titleRu: string;
-	descEn: string;
-	descRu: string;
-	icon: string;
 	slug: string;
-	books?: Book[];
-	pagination?: {
-		page: number;
-		pageSize: number;
-		total_books: number;
-		total_pages: number;
-	}
+
+	// ESO
+	titleEn?: string;
+	descEn?: string;
+	descRu?: string;
+	icon?: string;
+
+	// The other games
+	booksCount?: number;
 }
 
 export interface BooksResponse {
-	books: Book[];
+	books: BookListItem[];
+	/** ESO patches only: the list is grouped by category. */
 	categories?: Pick<Category, 'id' | 'titleRu'>[];
-	pagination?: {
+	pagination: {
 		page: number;
 		page_size: number;
 		total_books: number;
@@ -89,6 +146,7 @@ export type GlossaryUpdated = Record<GlossaryServer, GlossaryServerInfo | null>;
 
 export interface Updated {
 	library: LastModified;
+	libraryTes: { lastModified: string | null };
 	esoCrownCrates: LastModified;
 	f76AtomicShop: LastModified;
 	f76Camp: LastModified;

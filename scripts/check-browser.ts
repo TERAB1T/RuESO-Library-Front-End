@@ -123,6 +123,8 @@ const PREFETCH_CASES: [string, RegExp][] = [
 	["/f76-camp", /^\/f76-camp\/category\//],
 	["/library/eso", /^\/library\/eso\/\d+-/],
 	["/library/eso", /^\/library\/eso\/category\//],
+	["/library/skyrim", /^\/library\/skyrim\/[0-9a-f]{8}-/],
+	["/library/morrowind", /^\/library\/morrowind\/\w+-/],
 ];
 for (const [start, linkPattern] of PREFETCH_CASES) {
 	const { page, apiRequests, errors } = await openPage();
