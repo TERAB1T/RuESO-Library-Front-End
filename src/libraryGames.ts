@@ -17,6 +17,10 @@ export const gameCard = (game: string) => `/public/img/library-tes/cards/${game}
 /** The glossary has one icon for all the TES Travels games. */
 export const gameIcon = (game: string) => `/public/img/icons/${game === 'shadowkey' ? 'travels' : game}.png`;
 
+/** The three small games share one FB2/EPUB file (Ebooks in ESO Suite's TesData.cs). */
+export const libraryFile = (game: string, format: 'fb2' | 'epub') =>
+	`/files/${['battlespire', 'redguard', 'shadowkey'].includes(game) ? 'battlespire-redguard-shadowkey' : game}-library.${format}`;
+
 export const bookIcon = (game: string, icon: string) =>
 	game === 'eso' ? prepareIcon(icon) : `/public/img/library-tes/${game}/icons/${icon}.webp`;
 

@@ -10,7 +10,7 @@ import { faDownload } from '@fortawesome/free-solid-svg-icons';
 import { prepareIcon, lowercaseFirstLetter, formatDateToMonthYear, formatDateTime, uppercaseFirstLetter } from '@/utils';
 import { useFetchCategories, useFetchReleases, useFetchUpdated } from '@/composables/useApi';
 import { trackLibraryDownload } from '@/analytics';
-import { LIBRARY_GAMES, gameCard } from '@/libraryGames';
+import { LIBRARY_GAMES, gameCard, libraryFile } from '@/libraryGames';
 
 import type { ReactiveHead } from '@unhead/vue';
 import type { Category, LibraryAddon, LibraryMenuItem, LibraryMobileTab, LibrarySection, Patch } from '@/types';
@@ -172,13 +172,13 @@ useHead(headInput);
 					</div>
 
 					<div class="d-flex mobile-download-links">
-						<a :href="`/files/${game}-library.fb2`" class="download-link" aria-label="Скачать в .FB2" @click="trackLibraryDownload(game, 'fb2')">
+						<a :href="libraryFile(game, 'fb2')" class="download-link" aria-label="Скачать в .FB2" @click="trackLibraryDownload(game, 'fb2')">
 							<FontAwesomeIcon :icon="faDownload" class="fa-dwnld-icon" />
 							<span class="d-none d-md-inline">Скачать в .FB2</span>
 							<span class="d-md-none">.FB2</span>
 						</a>
 
-						<a :href="`/files/${game}-library.epub`" class="download-link" aria-label="Скачать в .EPUB" @click="trackLibraryDownload(game, 'epub')">
+						<a :href="libraryFile(game, 'epub')" class="download-link" aria-label="Скачать в .EPUB" @click="trackLibraryDownload(game, 'epub')">
 							<FontAwesomeIcon :icon="faDownload" class="fa-dwnld-icon" />
 							<span class="d-none d-md-inline">Скачать в .EPUB</span>
 							<span class="d-md-none">.EPUB</span>

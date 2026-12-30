@@ -8,6 +8,7 @@ import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome';
 import { faDownload } from '@fortawesome/free-solid-svg-icons';
 import { formatDateTime } from '@/utils';
 import { trackLibraryDownload } from '@/analytics';
+import { libraryFile } from '@/libraryGames';
 
 import type { LibraryMenuItem, LibraryMobileTab, LibrarySection } from '@/types';
 
@@ -79,12 +80,12 @@ const prefetchBooks = (section: LibrarySection) => usePrefetchBooks(queryClient,
 				</div>
 
 				<div class="d-flex justify-content-center download-links">
-					<a :href="`/files/${game}-library.fb2`" class="download-link" @click="trackLibraryDownload(game, 'fb2')">
+					<a :href="libraryFile(game, 'fb2')" class="download-link" @click="trackLibraryDownload(game, 'fb2')">
 						<FontAwesomeIcon :icon="faDownload" class="fa-dwnld-icon" />
 						<span class="d-none d-xl-inline">Скачать в </span>.FB2
 					</a>
 
-					<a :href="`/files/${game}-library.epub`" class="download-link" @click="trackLibraryDownload(game, 'epub')">
+					<a :href="libraryFile(game, 'epub')" class="download-link" @click="trackLibraryDownload(game, 'epub')">
 						<FontAwesomeIcon :icon="faDownload" class="fa-dwnld-icon" />
 						<span class="d-none d-xl-inline">Скачать в </span>.EPUB
 					</a>
