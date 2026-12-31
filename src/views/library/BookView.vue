@@ -250,6 +250,7 @@ const prefetchBook = (id: number | string) => usePrefetchBook(queryClient, game.
 	font-size: 1.0325rem;
 	line-height: 1.6;
 	overflow-wrap: break-word;
+	container-type: inline-size;
 
 	:deep(.tes-center) {
 		text-align: center;
@@ -272,9 +273,33 @@ const prefetchBook = (id: number | string) => usePrefetchBook(queryClient, game.
 		background: #ddcfb0;
 	}
 
+	:deep(.tes-page) {
+		text-align: center;
+	}
+
 	:deep(.tes-page img) {
 		padding: 0;
 		background: none;
+	}
+
+	/* Two pages in a row lie side by side, like an open book. */
+	@container (min-width: 640px) {
+		:deep(.tes-page:has(+ .tes-page)),
+		:deep(.tes-page + .tes-page) {
+			display: inline-block;
+			width: 50%;
+			vertical-align: top;
+		}
+
+		:deep(.tes-page:has(+ .tes-page)) {
+			padding-right: 4px;
+			text-align: right;
+		}
+
+		:deep(.tes-page + .tes-page) {
+			padding-left: 4px;
+			text-align: left;
+		}
 	}
 
 	:deep(.tes-icon) {
