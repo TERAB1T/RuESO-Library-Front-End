@@ -31,4 +31,4 @@ export const bookHtml = (game: string, text: string) =>
 
 /** Text for meta descriptions: generateMetaDescription drops ESO's pseudo code itself, along with anything else in square brackets. */
 export const bookPlainText = (game: string, text: string): string =>
-	game === 'eso' ? text : text.replace(/<[^>]+>/g, ' ').replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code))).replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/[[\]]/g, '');
+	game === 'eso' ? text : text.replace(/<\/?span[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code))).replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/[[\]]/g, '');

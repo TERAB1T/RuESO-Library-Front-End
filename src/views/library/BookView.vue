@@ -316,6 +316,20 @@ const prefetchBook = (id: number | string) => usePrefetchBook(queryClient, game.
 		cursor: help;
 	}
 
+	/* Words that can hardly be made out in the game's picture of the page. */
+	:deep(.tes-unsure) {
+		text-decoration: underline dashed #a1a1aa 1px;
+		text-underline-offset: 0.25em;
+		cursor: help;
+
+		&::after {
+			content: '\a0[?]';
+			display: inline-block;
+			color: var(--bs-secondary-color);
+			font-size: 0.8em;
+		}
+	}
+
 	:deep(hr) {
 		margin: 1.5rem 0;
 	}
