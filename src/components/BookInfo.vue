@@ -85,6 +85,10 @@ const SKELETON_LABELS = computed(() => ['Категория', 'Оригинал�
 					<div class="card-subtitle">Вес и цена</div>
 					{{ String(book.weight).replace('.', ',') }} / {{ book.price }}
 				</div>
+				<div v-else-if="book.price != null" class="card-element">
+					<div class="card-subtitle">Цена</div>
+					{{ book.price }}
+				</div>
 				<div v-if="places.length" class="card-element">
 					<div class="card-subtitle">Где найти</div>
 					<div v-for="place in places" :key="place">{{ place }}</div>
