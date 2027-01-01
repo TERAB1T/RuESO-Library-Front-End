@@ -101,6 +101,13 @@ export const ruesoFaq: RuesoFaqItem[] = [
 /** Newest first; the first entry is the current version shown at the top of the page. */
 export const ruesoChangelog: RuesoRelease[] = [
 	{
+		version: '50.2',
+		date: '2027-01-01',
+		changes: [
+			'Исправлена ошибка интерфейса, иногда возникавшая при перемещении предметов в банк и из банка.',
+		],
+	},
+	{
 		version: '50.1',
 		date: '2026-12-12',
 		changes: [
